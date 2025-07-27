@@ -1,0 +1,66 @@
+package com.responsive.chatbot.poc.tools;
+
+import static com.responsive.chatbot.poc.constants.AppConstant.generateDummyOrders;
+
+import com.responsive.chatbot.poc.model.ToolMetadata;
+import dev.langchain4j.agent.tool.Tool;
+import java.util.Map;
+import org.springframework.stereotype.Component;
+
+@Component
+public class OrderDetailsTool implements ToolDefinition {
+
+  public static final String TOOL_NAME = "order_tool";
+  private static final String TOOL_DESCRIPTION =
+      """
+                    Retrieves detailed order information using a userId.
+
+                    IMPORTANT:
+                    - This tool MUST NOT be called unless a valid **userId** is explicitly present in the arguments.
+                    - NEVER call this tool directly from user messages that are phrased as questions or contain names (e.g., 'Where does Alice work?').
+                    - This is **step 2** in the order lookup flow. It should only be used **after** `user_tool` is called to retrieve the userId.
+
+                       When to use:
+                    - Only when you already have the userId (e.g., 'U002').
+                    - Do NOT infer or guess the userId from a name.
+
+                       Example flow:
+                    1. user_tool({ "username": "Alice" }) ➝ returns userId 'U002'
+                    2. order_tool({ "userId": "U002" }) ➝ returns full order details
+
+                       Returns:
+                    - A list of ordered items including product name, quantity, and price.""";
+
+  @Override
+  public String name() {
+    return TOOL_NAME;
+  }
+
+  @Override
+  public String description() {
+    return TOOL_DESCRIPTION;
+  }
+
+  @Override
+  public int priority() {
+    return 2;
+  }
+
+  @Override
+  public ToolMetadata metadata() {
+    return new ToolMetadata(
+        TOOL_NAME,
+        TOOL_DESCRIPTION,
+        "When the user provides a userId or as a follow-up to user_tool tool call.",
+        Map.of("userId", "< someUserId >"));
+  }
+
+  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
+  public String getOrderDetails(String memoryId, String userId) {
+    return generateDummyOrders().stream()
+        .filter(x -> x.getUserId().equals(userId))
+        .toList()
+        .getLast()
+        .getOrderDetails();
+  }
+}
