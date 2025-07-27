@@ -1,13 +1,10 @@
 package com.responsive.chatbot.poc.configuration;
 
-import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolMetadata;
 import com.responsive.chatbot.poc.service.MyAgent;
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import com.responsive.chatbot.poc.tools.*;
 import com.responsive.chatbot.poc.util.SessionMemoryManager;
-import dev.langchain4j.agent.tool.Tool;
-import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.ResponseFormat;
 import dev.langchain4j.model.ollama.OllamaChatModel;
 import dev.langchain4j.model.ollama.OllamaLanguageModel;
@@ -15,9 +12,7 @@ import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.ToolExecutor;
 import java.util.Comparator;
 import java.util.List;
-
 import org.bsc.langgraph4j.GraphStateException;
-import org.bsc.langgraph4j.agent.AgentEx;
 import org.bsc.langgraph4j.agentexecutor.AgentExecutor;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -111,13 +106,13 @@ public class OllamaModelConfiguration {
     return sb.toString();
   }
 
-  public Object executor(OllamaChatModel chatModel, SimpleToolExecutor executor) throws GraphStateException {
+  public Object executor(OllamaChatModel chatModel, SimpleToolExecutor executor)
+      throws GraphStateException {
 
     return AgentExecutor.builder()
-            .chatModel(chatModel)
-//            .tool(new UserTool(), executor)
-            .build()
-            .compile();
+        .chatModel(chatModel)
+        //            .tool(new UserTool(), executor)
+        .build()
+        .compile();
   }
-
 }
