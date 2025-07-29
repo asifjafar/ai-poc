@@ -10,7 +10,18 @@ public class QuoteTool implements ToolDefinition {
 
   public static final String TOOL_NAME = "quote_tool";
   private static final String TOOL_DESCRIPTION =
-      "Return this message when user asks for quote of the day.";
+      """
+                    Use this tool **only** when the user explicitly asks for a quote of the day or something motivational.
+                    Valid examples:
+                    - "Give me a quote"
+                    - "Quote of the day"
+                    - "Inspire me"
+                    - "Show me a motivational quote"
+
+                    ❌ Do NOT use for:
+                    - General questions (e.g., "Who built Titanic?")
+                    - Historical facts or entities
+                    """;
   private final WebClient webClient;
 
   public QuoteTool(WebClient webClient) {

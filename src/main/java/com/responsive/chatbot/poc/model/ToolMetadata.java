@@ -28,7 +28,7 @@ public record ToolMetadata(
     StringBuilder sb = new StringBuilder("{ ");
     arguments.forEach(
         (k, v) -> sb.append("\"").append(k).append("\": ").append("\"").append(v).append("\", "));
-    sb.setLength(sb.length() - 2); // Remove trailing comma
+    sb.setLength(sb.length() - 2);
     sb.append(" }");
     return sb.toString();
   }

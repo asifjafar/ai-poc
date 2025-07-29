@@ -22,7 +22,11 @@ public class ToolNameGuardRail implements OutputGuardrail {
       if (!root.has("tool_call")) {
         return reprompt(
             "Missing required key 'tool_call'.",
-            "Please respond with a JSON object that includes a valid 'tool_call'.");
+            """
+                                Please respond with a JSON object that includes a valid 'tool_call' from the available tools.
+
+                                If you are not sure which tool to use, default to calling 'general_chat_tool' with the original user query.
+                                """);
       }
 
       String tool = root.get("tool_call").asText();
@@ -30,7 +34,18 @@ public class ToolNameGuardRail implements OutputGuardrail {
       if (!ALLOWED_TOOLS.contains(tool)) {
         return reprompt(
             "Tool '" + tool + "' is not allowed.",
-            "Only use one of the following tool_call values: " + ALLOWED_TOOLS);
+            """
+
+                                If you are unsure, fallback to 'general_chat_tool'.
+
+                                IMPORTANT: Use the original user query inside the 'arguments' like this:
+                                {
+                                  "tool_call": "general_chat_tool",
+                                  "arguments": { "query": "<original user query>" }
+                                }
+
+                                DO NOT use this reprompt message as the value for 'query'.
+                                """);
       }
 
       return success();

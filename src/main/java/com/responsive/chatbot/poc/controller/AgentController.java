@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping(("/api/v1"))
+@RequestMapping("/api/v1")
 public class AgentController {
   private static final Logger log = LoggerFactory.getLogger(AgentController.class);
 
@@ -22,7 +22,7 @@ public class AgentController {
     this.graphExecutor = graphExecutor;
   }
 
-  @PostMapping("/hints")
+  @PostMapping("/chat")
   public String getMatches(@RequestBody UserQuery query) {
     return graphExecutor.runGraph(Map.of(MESSAGES_KEY, List.of(query.query), MEMORY_ID, "12343"));
   }

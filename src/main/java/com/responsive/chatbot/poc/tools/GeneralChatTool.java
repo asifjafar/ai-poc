@@ -22,20 +22,23 @@ public class GeneralChatTool implements ToolDefinition {
   public static final String TOOL_NAME = "general_chat_tool";
   private static final String TOOL_DESCRIPTION =
       """
-            Use this tool ONLY when the user is:
-            - initiating casual conversation (e.g., 'Hi', 'Hello', 'I am John'),
-            - engaging in small talk (e.g., 'How are you?', 'What's up?'), or
-            - asking general knowledge questions (e.g., 'What is the capital of France?').
+          Use this tool ONLY when the user is:
+          - initiating casual conversation (e.g., 'Hi', 'Hello', 'I am John'),
+          - engaging in small talk (e.g., 'How are you?', 'What's up?'), or
+          - asking general knowledge questions (e.g., 'What is the capital of France?') or math question.
 
-            NEVER use this tool for:
-            - queries involving a specific person (e.g., 'What did Bob order?'),
-            - or anything requiring specialized tool execution (e.g., order lookup, leave info).
+          Additionally, use this tool as a fallback when you are NOT confident about which specific tool to call,
+          or when the query doesn't clearly match any available tool's expected purpose.
 
-            Parameters expected (must be present in the tool execution arguments):
-            - query (String): The user's actual message (casual or general in nature).
+          NEVER use this tool for:
+          - queries involving a specific person (e.g., 'What did Bob order?'),
+          - or anything requiring specialized tool execution (e.g., order lookup, leave info, quotes, policies).
 
-            Always return ONLY the tool name and both parameters if the input qualifies.
-            """;
+          Parameters expected (must be present in the tool execution arguments):
+          - query (String): The user's actual message (casual, general, or fallback).
+
+          Always return ONLY the tool name and both parameters if the input qualifies or when no other tool is appropriate.
+          """;
 
   private final OllamaLanguageModel languageModel;
   private final SessionMemoryManager sessionMemoryManager;
@@ -55,7 +58,6 @@ public class GeneralChatTool implements ToolDefinition {
     log.debug("Session [{}] → Prompt:\n{}", memoryId, prompt);
     String response = languageModel.generate(prompt).content();
 
-    // Add AI response to memory for history
     memory.add(aiMessage(response));
     return response;
   }

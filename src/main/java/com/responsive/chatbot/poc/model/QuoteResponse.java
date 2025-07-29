@@ -4,7 +4,6 @@ public class QuoteResponse {
   private String q; // Quote text
   private String a; // Author
 
-  // Getters and setters
   public String getQ() {
     return q;
   }

@@ -1,4 +1,4 @@
-package com.responsive.chatbot.poc.tools;
+package com.responsive.chatbot.poc.node;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,7 +34,6 @@ public class ToolsNode implements NodeAction<SimpleState> {
       return Map.of(SimpleState.MESSAGES_KEY, "No tool requested.");
     }
 
-    // Parse the last message as JSON
     ObjectMapper mapper = new ObjectMapper();
     JsonNode root = mapper.readTree(lastMessage);
 

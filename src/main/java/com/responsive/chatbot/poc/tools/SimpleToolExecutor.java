@@ -6,13 +6,12 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.service.tool.ToolExecutor;
-import org.springframework.stereotype.Component;
-
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import org.springframework.stereotype.Component;
 
 @Component
 public class SimpleToolExecutor implements ToolExecutor {
@@ -40,7 +39,8 @@ public class SimpleToolExecutor implements ToolExecutor {
             if (method.getParameterCount() == 0) {
               result = method.invoke(toolInstance);
             } else if (method.getParameterCount() == 2) {
-              Map params = objectMapper.readValue(argumentsJson, Map.class);
+              Map<String, Object> params =
+                  (Map<String, Object>) objectMapper.readValue(argumentsJson, Map.class);
               String param1 =
                   (String)
                       params.getOrDefault(
@@ -78,7 +78,8 @@ public class SimpleToolExecutor implements ToolExecutor {
           // Build minimal JSON Schema for known param combinations
           JsonObjectSchema jsonSchema = null;
 
-          ToolSpecification spec = ToolSpecification.builder()
+          ToolSpecification spec =
+              ToolSpecification.builder()
                   .name(annotation.name())
                   .description(Arrays.toString(annotation.value()))
                   .parameters(jsonSchema)
