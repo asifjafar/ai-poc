@@ -63,7 +63,8 @@ public class OllamaModelConfiguration {
       SessionMemoryManager sessionMemoryManager) {
     return new SimpleToolExecutor(
         List.of(
-            new VectorSearchTool(vectorStoreService, languageModel),
+            new LeavePolicyTool(vectorStoreService, languageModel),
+            new LegalDefinitionTool(vectorStoreService, languageModel),
             new QuoteTool(webClient),
             new GeneralChatTool(languageModel, sessionMemoryManager),
             new UserTool(),

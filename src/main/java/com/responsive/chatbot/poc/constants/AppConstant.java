@@ -5,14 +5,18 @@ import com.responsive.chatbot.poc.tools.*;
 import java.util.*;
 
 public final class AppConstant {
-  public static final String COLLECTION = "policy_collection";
+  public static final String POLICY_COLLECTION = "detailed_semantic_chunking_test.pdf";
+  public static final String LEAVE_POLICY_TEXT = "leave_policy.text";
+  //  public static final String COLLECTION_2 = "Acme_Leave_Policy_Handbook_2024.pdf";
+  public static final String CLAUSE_COLLECTION = "the_general_clauses_act,_1897.pdf";
   public static final Set<String> ALLOWED_TOOLS =
       Set.of(
-          VectorSearchTool.TOOL_NAME,
+          LeavePolicyTool.TOOL_NAME,
           GeneralChatTool.TOOL_NAME,
           QuoteTool.TOOL_NAME,
           UserTool.TOOL_NAME,
-          OrderDetailsTool.TOOL_NAME);
+          OrderDetailsTool.TOOL_NAME,
+          LegalDefinitionTool.TOOL_NAME);
 
   public static List<CustomerOrderModel> generateDummyOrders() {
     return List.of(

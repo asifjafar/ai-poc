@@ -30,6 +30,7 @@
 		<java.version>21</java.version>
 		<spring-ai.version>1.0.0</spring-ai.version>
 		<langgraph4j.version>1.6.0-rc2</langgraph4j.version>
+		<tribuo.version>4.3.2</tribuo.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -49,7 +50,7 @@
 		<dependency>
 			<groupId>org.bsc.langgraph4j</groupId>
 			<artifactId>langgraph4j-core</artifactId>
-			<version>1.6.0-rc2</version>
+			<version>${langgraph4j.version}</version>
 		</dependency>
 
 		<dependency>
@@ -74,6 +75,30 @@
 			<groupId>dev.langchain4j</groupId>
 			<artifactId>langchain4j-ollama</artifactId>
 			<version>1.1.0-rc1</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.apache.opennlp</groupId>
+			<artifactId>opennlp-tools</artifactId>
+			<version>2.5.4</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.apache.commons</groupId>
+			<artifactId>commons-math3</artifactId>
+			<version>3.6.1</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.tribuo</groupId>
+			<artifactId>tribuo-clustering-hdbscan</artifactId>
+			<version>${tribuo.version}</version> <!-- or latest -->
+		</dependency>
+
+		<dependency>
+			<groupId>org.tribuo</groupId>
+			<artifactId>tribuo-clustering-core</artifactId>
+			<version>${tribuo.version}</version>
 		</dependency>
 
 		<!-- https://mvnrepository.com/artifact/io.qdrant/client -->
@@ -103,6 +128,25 @@
 		<dependency>
 			<groupId>com.fasterxml.jackson.core</groupId>
 			<artifactId>jackson-databind</artifactId>
+		</dependency>
+
+		<dependency>
+			<groupId>org.apache.pdfbox</groupId>
+			<artifactId>pdfbox</artifactId>
+			<version>2.0.30</version> <!-- or latest -->
+		</dependency>
+
+		<!-- https://mvnrepository.com/artifact/org.icepdf.os/icepdf-core -->
+		<dependency>
+			<groupId>org.icepdf.os</groupId>
+			<artifactId>icepdf-core</artifactId>
+			<version>6.2.2</version>
+			<exclusions>
+				<exclusion>
+					<groupId>javax.media</groupId>
+					<artifactId>jai_core</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 
 		<!-- Lombok (optional, for boilerplate reduction) -->

@@ -1,7 +1,5 @@
 package com.responsive.chatbot.poc.service;
 
-import static com.responsive.chatbot.poc.constants.AppConstant.COLLECTION;
-
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import io.qdrant.client.QdrantClient;
@@ -24,7 +22,7 @@ public class VectorStoreService {
     this.embeddingModel = embeddingModel;
   }
 
-  public List<String> searchVectorStore(String userInput) {
+  public List<String> searchVectorStore(String userInput, String collectionName) {
     try {
       log.info("Starting vector search for query: {}", userInput);
 
@@ -33,7 +31,7 @@ public class VectorStoreService {
 
       Points.SearchPoints searchPoints =
           Points.SearchPoints.newBuilder()
-              .setCollectionName(COLLECTION)
+              .setCollectionName(collectionName)
               .setLimit(5)
               .addAllVector(queryEmbedding.vectorAsList())
               .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true).build())
