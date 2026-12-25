@@ -52,7 +52,7 @@ public class GraphExecutorService {
         .addConditionalEdges(
             "router_agent",
             (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
-            Map.of("EXECUTE", "tools_node", "FAILED", END))
+            Map.of("EXECUTE", "tools_node", "COMPLETE", END, "FAILED", END))
         .addConditionalEdges(
             "tools_node",
             (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),

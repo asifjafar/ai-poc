@@ -19,6 +19,19 @@ public class ToolNameGuardRail implements OutputGuardrail {
 
       JsonNode root = mapper.readTree(content);
 
+      if (root.has("finish")) {
+        JsonNode steps = root.get("finish");
+        if (root.size() == 1
+            && steps.isArray()
+            && !steps.isEmpty()
+            && java.util.stream.StreamSupport.stream(steps.spliterator(), false)
+                .allMatch(
+                    id -> id.isIntegralNumber() && id.canConvertToInt() && id.intValue() > 0)) {
+          return success();
+        }
+        return reprompt(
+            "Invalid finish action.", "Return only finish with a list of completed step numbers.");
+      }
       if (!root.has("tool_call")) {
         return reprompt(
             "Missing required key 'tool_call'.",

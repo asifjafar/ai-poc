@@ -11,7 +11,6 @@ import org.bsc.langgraph4j.state.Channels;
 
 public class SimpleState extends AgentState {
   public static final String QUERY = "query";
-  public static final String PROMPT = "prompt";
   public static final String MEMORY_ID = "memoryId";
   public static final String PENDING_TOOL = "pendingTool";
   public static final String TOOL_HISTORY = "toolHistory";
@@ -32,7 +31,6 @@ public class SimpleState extends AgentState {
   public static final Map<String, Channel<?>> SCHEMA =
       Map.of(
           QUERY, Channels.base((prev, next) -> next),
-          PROMPT, Channels.base((prev, next) -> next),
           MEMORY_ID, Channels.base((prev, next) -> next),
           PENDING_TOOL, Channels.base((prev, next) -> next),
           TOOL_HISTORY, Channels.appender(ArrayList::new),
@@ -44,15 +42,11 @@ public class SimpleState extends AgentState {
   }
 
   public static Map<String, Object> input(String query, String memoryId) {
-    return Map.of(QUERY, query, PROMPT, query, MEMORY_ID, memoryId, STATUS, Status.ROUTE);
+    return Map.of(QUERY, query, MEMORY_ID, memoryId, STATUS, Status.ROUTE);
   }
 
   public String query() {
     return this.<String>value(QUERY).orElseThrow();
-  }
-
-  public String prompt() {
-    return this.<String>value(PROMPT).orElseThrow();
   }
 
   public String memoryId() {

@@ -4,9 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolCall;
+import com.responsive.chatbot.poc.model.ToolResult;
 import com.responsive.chatbot.poc.service.MyAgent;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.bsc.langgraph4j.action.NodeAction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +28,13 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   @Override
   public Map<String, Object> apply(SimpleState state) {
     try {
-      JsonNode response = MAPPER.readTree(chatAgent.chat(state.prompt()).text());
+      JsonNode response = MAPPER.readTree(chatAgent.chat(planningInput(state)).text());
+      if (response.has("finish")) {
+        return finish(state, response);
+      }
+      if (state.toolHistory().size() >= SimpleState.MAX_TOOL_CALLS) {
+        return failure("Tool execution limit reached.");
+      }
       JsonNode name = response.path("tool_call");
       JsonNode arguments = response.path("arguments");
       if (!name.isTextual() || name.asText().isBlank() || !arguments.isObject()) {
@@ -42,11 +53,11 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
         values.put(field.getKey(), field.getValue().asText());
       }
 
-      return Map.of(
-          SimpleState.PENDING_TOOL,
-          new ToolCall(name.asText(), values),
-          SimpleState.STATUS,
-          SimpleState.Status.EXECUTE);
+      ToolCall call = new ToolCall(name.asText(), values);
+      if (state.toolHistory().stream().anyMatch(step -> step.call().equals(call))) {
+        return failure("The planner requested a repeated tool call.");
+      }
+      return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
     } catch (Exception e) {
       log.warn("Could not obtain a valid tool request", e);
       return Map.of(
@@ -55,5 +66,68 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
           SimpleState.FINAL_RESPONSE,
           "Unable to select a tool for this request.");
     }
+  }
+
+  private String planningInput(SimpleState state)
+      throws com.fasterxml.jackson.core.JsonProcessingException {
+    List<Map<String, Object>> observations = new ArrayList<>();
+    for (var step : state.toolHistory()) {
+      String output = step.result().output();
+      observations.add(
+          Map.of(
+              "step",
+              step.step(),
+              "tool",
+              step.call().name(),
+              "arguments",
+              step.call().arguments(),
+              "status",
+              step.result().status(),
+              "outputPreview",
+              output.substring(0, Math.min(output.length(), 1000))));
+    }
+    return MAPPER.writeValueAsString(
+        Map.of(
+            "question",
+            state.query(),
+            "remainingCalls",
+            SimpleState.MAX_TOOL_CALLS - observations.size(),
+            "history",
+            observations));
+  }
+
+  private Map<String, Object> finish(SimpleState state, JsonNode response) {
+    JsonNode selected = response.path("finish");
+    var history = state.toolHistory();
+    if (response.size() != 1 || !selected.isArray() || selected.isEmpty()) {
+      return failure("Invalid final result selection.");
+    }
+    List<String> answers = new ArrayList<>();
+    Set<Integer> seen = new HashSet<>();
+    for (JsonNode id : selected) {
+      if (!id.isIntegralNumber()
+          || !id.canConvertToInt()
+          || id.intValue() < 1
+          || id.intValue() > history.size()
+          || !seen.add(id.intValue())) {
+        return failure("Invalid final result selection.");
+      }
+      var result = history.get(id.intValue() - 1).result();
+      if (result.status() != ToolResult.Status.SUCCESS
+          && result.status() != ToolResult.Status.NOT_FOUND) {
+        return failure("Invalid final result selection.");
+      }
+      answers.add(result.output());
+    }
+    return Map.of(
+        SimpleState.STATUS,
+        SimpleState.Status.COMPLETE,
+        SimpleState.FINAL_RESPONSE,
+        String.join("\n\n", answers));
+  }
+
+  private Map<String, Object> failure(String message) {
+    return Map.of(
+        SimpleState.STATUS, SimpleState.Status.FAILED, SimpleState.FINAL_RESPONSE, message);
   }
 }
