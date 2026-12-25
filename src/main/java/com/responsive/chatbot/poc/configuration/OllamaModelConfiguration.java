@@ -1,6 +1,5 @@
 package com.responsive.chatbot.poc.configuration;
 
-import com.responsive.chatbot.poc.model.ToolMetadata;
 import com.responsive.chatbot.poc.service.MyAgent;
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import com.responsive.chatbot.poc.tools.*;
@@ -34,6 +33,7 @@ public class OllamaModelConfiguration {
     return OllamaChatModel.builder()
         .baseUrl("http://localhost:11434")
         .modelName("mistral")
+        .temperature(0.0)
         .responseFormat(ResponseFormat.JSON)
         .maxRetries(10)
         //                .logRequests(true)
@@ -98,7 +98,14 @@ public class OllamaModelConfiguration {
     context.getBeansOfType(ToolDefinition.class).values().stream()
         .sorted(Comparator.comparing(ToolDefinition::priority))
         .map(ToolDefinition::metadata)
-        .map(ToolMetadata::toPromptFormat)
+        .map(
+            tool ->
+                "%s %s — %s %s%n"
+                    .formatted(
+                        tool.name(),
+                        tool.arguments(),
+                        tool.purpose().strip().lines().findFirst().orElse(""),
+                        tool.usageHint()))
         .forEach(sb::append);
 
     sb.append(
@@ -115,6 +122,10 @@ public class OllamaModelConfiguration {
                 Return final order details without intermediate lookup IDs. A missing lookup result can answer
                 that part of the question. With zero remaining calls, select the best available results.
                 An empty history always requires a tool call. Never invent step numbers or answers.
+                Example: question "What did Bob order?" with history
+                step 1 user_tool SUCCESS "U002", step 2 order_tool SUCCESS "Kindle, Qty: 2".
+                Correct next action: {"finish":[2]}
+                Never call general_chat_tool to rephrase an answer already present in history.
                 """);
 
     return sb.toString();
