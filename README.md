@@ -53,20 +53,47 @@ The graph includes a `NO_TOOL` exit, though the guardrail normally requires a to
 | [user_tool](src/main/java/com/responsive/chatbot/poc/tools/UserTool.java) | What did Alice order? | Maps a name to a sample user ID |
 | [order_tool](src/main/java/com/responsive/chatbot/poc/tools/OrderDetailsTool.java) | Get order for userId: U001 | Looks up a sample order by ID |
 | [legal_definition_tool](src/main/java/com/responsive/chatbot/poc/tools/LegalDefinitionTool.java) | How does the General Clauses Act define a person? | Retrieves passages from the indexed PDF |
-| [leave_policy_tool](src/main/java/com/responsive/chatbot/poc/tools/LeavePolicyTool.java) | Can I carry over casual leave? | Searches a policy collection that needs separate setup |
+| [leave_policy_tool](src/main/java/com/responsive/chatbot/poc/tools/LeavePolicyTool.java) | Can I carry over casual leave? | Retrieves passages from the indexed sample policy |
 | [general_chat_tool](src/main/java/com/responsive/chatbot/poc/tools/GeneralChatTool.java) | What name did I tell you? | Builds a prompt using recent chat history |
 | [quote_tool](src/main/java/com/responsive/chatbot/poc/tools/QuoteTool.java) | Give me a motivational quote. | Calls the external ZenQuotes API |
 
-### Document retrieval and clustering
+### Semantic chunking and cluster-aware retrieval
 
-At startup, [DocumentUtil](src/main/java/com/responsive/chatbot/poc/util/DocumentUtil.java) checks for existing collections and indexes missing ones. It processes two kinds of input.
+[DocumentUtil](src/main/java/com/responsive/chatbot/poc/util/DocumentUtil.java) indexes the bundled legal PDF and leave-policy text at startup.
 
-- **Legal PDF** — [PDFUtil](src/main/java/com/responsive/chatbot/poc/util/PDFUtil.java) extracts text with PDFBox and uses OpenNLP for sentence detection. The ingestion pipeline embeds segments with `nomic-embed-text`, runs Tribuo HDBSCAN clustering and stores each segment with its cluster ID in Qdrant.
-- **Leave policy** — The loader splits the [sample policy](src/main/resources/leave_policy.text) into 150-character chunks with a 30-character overlap and embeds them.
+```mermaid
+flowchart TD
+    A[Document] --> B[OpenNLP sentence detection]
+    B --> C[Embed sentences]
+    C --> D[Split at semantic boundaries]
+    D --> E[Embed completed chunks]
+    E --> F[HDBSCAN clustering]
+    F --> G[(Qdrant: chunk and cluster ID)]
+    H[User question] --> I[Embed query]
+    I --> J[Top 5 vector matches]
+    G --> J
+    J --> K[Find non-noise cluster IDs]
+    K --> L[Filtered vector search]
+    G --> L
+    J --> M[Deduplicate context]
+    L --> M
+    M --> N[Mistral answer]
+```
 
-At query time, [VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) embeds the question and retrieves up to five passages by vector similarity. The selected tool includes those passages in a prompt for Mistral. Cluster IDs are stored as metadata. Retrieval currently uses vector similarity alone.
+[SemanticChunker](src/main/java/com/responsive/chatbot/poc/util/SemanticChunker.java) embeds adjacent sentences with `nomic-embed-text` and compares their cosine similarity. A similarity below 0.65 starts a new chunk. Each chunk is capped at six sentences and 1,800 characters. Very long individual sentences are split into bounded pieces. Sentence order is preserved, and chunk boundaries contain no random choices.
 
-**Leave-policy setup caveat.** Startup populates `leave_policy.text`, while the leave tool searches `detailed_semantic_chunking_test.pdf`. On a fresh database, point `POLICY_COLLECTION` at `leave_policy.text` in [AppConstant](src/main/java/com/responsive/chatbot/poc/constants/AppConstant.java) before running that example, or populate the expected collection separately.
+The finished chunks are embedded again so each vector represents its full passage. Tribuo HDBSCAN groups those vectors using cosine distance, a minimum cluster size of three and two nearest neighbors. The assigned training labels are stored with the original chunk in Qdrant. Noise (label 0) remains searchable by vector similarity.
+
+[VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) uses two stages:
+
+1. Retrieve the five best vector matches across the collection.
+2. Run a filtered vector search over the non-noise clusters represented in those matches. Keep up to three additional unique passages whose cosine score is within 0.15 of the strongest initial match. If no eligible clusters exist or the expansion request fails, retain the original matches.
+
+The resulting context contains up to eight distinct passages. Both RAG tools return a retrieval message when no context is available.
+
+The similarity threshold and HDBSCAN parameters are initial heuristics. Their impact on retrieval quality needs evaluation using representative questions.
+
+**Collection migration.** The new pipeline uses `legal_clauses_semantic_v1` and `leave_policy_semantic_v1`. Startup populates these collections when missing or empty, and both tools query the corresponding names. Existing collections stay available. First startup after upgrading recalculates embeddings; subsequent startups reuse the populated collections.
 
 ## Run locally
 

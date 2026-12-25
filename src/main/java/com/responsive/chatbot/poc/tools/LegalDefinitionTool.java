@@ -44,6 +44,9 @@ public class LegalDefinitionTool implements ToolDefinition {
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public String search(String memoryId, String query) {
     List<String> matchedChunks = vectorStoreService.searchVectorStore(query, CLAUSE_COLLECTION);
+    if (matchedChunks.isEmpty()) {
+      return "No document passages could be retrieved for this question.";
+    }
     String context = String.join("\n", matchedChunks);
     String engineeredPrompt =
         """
