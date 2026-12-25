@@ -31,16 +31,15 @@ public class ToolsNode implements NodeAction<SimpleState> {
     updates.put(SimpleState.TOOL_HISTORY, new SimpleState.ToolExecution(step, call, result));
     updates.put(SimpleState.PENDING_TOOL, AgentState.MARK_FOR_REMOVAL);
 
-    boolean chainOrder = result.status() == ToolResult.Status.SUCCESS && result.userId() != null;
     boolean fallback =
         result.status() == ToolResult.Status.UNKNOWN_TOOL
             && !GeneralChatTool.TOOL_NAME.equalsIgnoreCase(call.name());
 
-    if ((chainOrder || fallback) && step >= SimpleState.MAX_TOOL_CALLS) {
+    if (fallback && step >= SimpleState.MAX_TOOL_CALLS) {
       updates.put(SimpleState.STATUS, SimpleState.Status.FAILED);
       updates.put(SimpleState.FINAL_RESPONSE, "Tool execution limit reached.");
-    } else if (chainOrder) {
-      updates.put(SimpleState.PROMPT, "Get order for userId: " + result.userId());
+    } else if (result.status() == ToolResult.Status.SUCCESS
+        || result.status() == ToolResult.Status.NOT_FOUND) {
       updates.put(SimpleState.STATUS, SimpleState.Status.ROUTE);
     } else if (fallback) {
       updates.put(
@@ -49,12 +48,7 @@ public class ToolsNode implements NodeAction<SimpleState> {
       updates.put(SimpleState.STATUS, SimpleState.Status.EXECUTE);
     } else {
       updates.put(SimpleState.FINAL_RESPONSE, result.output());
-      updates.put(
-          SimpleState.STATUS,
-          result.status() == ToolResult.Status.SUCCESS
-                  || result.status() == ToolResult.Status.NOT_FOUND
-              ? SimpleState.Status.COMPLETE
-              : SimpleState.Status.FAILED);
+      updates.put(SimpleState.STATUS, SimpleState.Status.FAILED);
     }
     return updates;
   }

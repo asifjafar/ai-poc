@@ -20,11 +20,11 @@ The table traces the expected path through the [sample data](src/main/java/com/r
 | --- | --- | --- |
 | 1 | The router extracts the name and selects a tool. | `user_tool(username="Alice")` |
 | 2 | The Java tool looks up Alice in an in-memory map. | `ToolResult(SUCCESS, userId="U001")` |
-| 3 | The graph turns the ID into the next prompt. | `Get order for userId: U001` |
+| 3 | The planner reads the completed lookup alongside the original question. | Step 1 supplies `U001` |
 | 4 | The router selects the order lookup. | `order_tool(userId="U001")` |
-| 5 | The tool finds the matching order. The API returns its text directly. | `MacBook Air M2, Qty: 1, ₹99,000` |
+| 5 | The planner selects the completed order step with `{"tool_call":"finish","arguments":{"steps":[2]}}`. The API returns its full output. | `MacBook Air M2, Qty: 1, ₹99,000` |
 
-If the name is missing from the map, the first tool returns `User not found.` and the graph stops. This keeps the second lookup dependent on a successful first result.
+If the name is missing from the map, the first tool returns `User not found.` and the planner can select that result. This keeps the second lookup dependent on a successful first result.
 
 ## How the graph works
 
@@ -35,9 +35,10 @@ flowchart TD
     Start([START]) --> Router["router_agent · select a tool"]
     Router -->|EXECUTE| Tools["tools_node · execute Java method"]
     Router -->|FAILED| Finish([END])
-    Tools -->|ROUTE · user ID resolved| Router
+    Tools -->|ROUTE · observation| Router
     Tools -->|EXECUTE · unknown-tool fallback| Tools
-    Tools -->|COMPLETE or FAILED| Finish
+    Router -->|COMPLETE · selected results| Finish
+    Tools -->|FAILED| Finish
 ```
 
 ### Structured graph state
@@ -47,7 +48,6 @@ flowchart TD
 | Channel | Type | Merge behavior |
 | --- | --- | --- |
 | `query` | String | Original user question |
-| `prompt` | String | Replace with the current routing prompt |
 | `memoryId` | String | The session identifier from the application |
 | `pendingTool` | [ToolCall](src/main/java/com/responsive/chatbot/poc/model/ToolCall.java) | Replace with the next validated tool request; remove after execution |
 | `toolHistory` | List of ToolExecution records | Append one numbered call/result record per invocation |
@@ -56,12 +56,12 @@ flowchart TD
 
 A `ToolCall` contains the tool name and immutable string arguments. A [ToolResult](src/main/java/com/responsive/chatbot/poc/model/ToolResult.java) contains a typed outcome (`SUCCESS`, `NOT_FOUND`, `UNKNOWN_TOOL`, or `FAILED`), output text and an optional resolved user ID. The graph uses these outcome fields and status values to select edges.
 
-1. **Initialize.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the original question and memory ID. The graph starts in `ROUTE` with the question as its first prompt.
-2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the current prompt to Mistral. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts the JSON once into a typed request, dropping any model-supplied memory ID.
+1. **Initialize.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the original question and memory ID. The graph starts in `ROUTE` with empty tool history.
+2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the original question, remaining tool budget and numbered execution history to Mistral. Each observation includes the tool, arguments, outcome and the first 1,000 characters of its output. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts the JSON once into a typed request, dropping any model-supplied memory ID.
 3. **Execute a tool.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) passes the typed request and the graph's session ID to [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java). The executor uses the tool's annotated Java method and returns an explicit result. The node appends the invocation to history and clears the pending request.
-4. **Continue or finish.** A successful user lookup supplies a user ID and a new order prompt, returning the graph to the router. An unknown tool that reaches the executor triggers a single direct general-chat fallback using the original question. All other results terminate with a final response. A four-tool-call budget bounds repeated routing and fallback.
+4. **Continue or finish.** Every successful or missing lookup returns control to the planner. It can request another tool with arguments derived from the question and observed results, or return `{"tool_call":"finish","arguments":{"steps":[2]}}` to select a completed step. For a compound request, `{"tool_call":"finish","arguments":{"steps":[2,4]}}` returns both full outputs in the selected order, separated by a blank line. Generated answer text is never substituted for the stored outputs.
 
-For an Alice lookup the history contains two records, one with the resolved ID and one with the order data. The endpoint returns the final response field directly. Text like `user_tool` appearing in a generated answer has no effect on routing.
+For example, “What did Alice and Bob order?” can take four tool calls: resolve Alice, fetch her order, resolve Bob, fetch his order. Other combinations use the same loop. Each successful path adds one final planning call. The executor still handles an unknown tool by attempting general chat with the original question. A duplicate tool request gets one correction turn before the graph fails. Invalid result selections and requests for a fifth execution terminate with a controlled failure.
 
 ## Six tools behind one endpoint
 
@@ -153,5 +153,5 @@ To follow the two calls, look for `user_tool` and then `order_tool` in the appli
 ## Prototype boundaries
 
 - **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message in-memory window](src/main/java/com/responsive/chatbot/poc/util/SessionMemoryManager.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
-- **Routing.** The order sequence is explicitly coded. Dynamic tool planning and persistent graph checkpoints are future work. Tool argument validation currently checks the required string parameter for each tool.
+- **Routing.** Mistral chooses each next action within a four-tool budget. Planning quality depends on model output and the available history preview. Tool argument validation currently checks the required string parameter for each tool.
 - **Test coverage.** The [Spring Boot test](src/test/java/com/responsive/chatbot/poc/PocApplicationTests.java) checks context startup. Automated tests for routing, fallback and retrieval are still open work.
