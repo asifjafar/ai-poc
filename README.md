@@ -2,7 +2,7 @@
 
 A Java 21 and Spring Boot API that routes natural-language questions to six tools. It runs Mistral locally through Ollama, uses LangGraph4j to coordinate multi-step requests, and retrieves document passages from Qdrant.
 
-**What did Alice order?** Answering this question takes two lookups. The first resolves Alice to a user ID. The second uses that ID to find her order. The model chooses the tools, Java performs the lookups, and the graph decides when to continue or return a result.
+**What did Alice order?** Answering this question takes two lookups. The first resolves Alice to a user ID. The second uses that ID to find her order. The model chooses the tools, Java performs the lookups, and typed graph state controls when to continue or return a result.
 
 [Follow the order lookup](#follow-the-order-lookup) · [Explore the graph](#how-the-graph-works) · [Run locally](#run-locally) · [Review limitations](#prototype-boundaries)
 
@@ -19,7 +19,7 @@ The table traces the expected path through the [sample data](src/main/java/com/r
 | Step | What happens | Output |
 | --- | --- | --- |
 | 1 | The router extracts the name and selects a tool. | `user_tool(username="Alice")` |
-| 2 | The Java tool looks up Alice in an in-memory map. | `{"tool_call":"user_tool","result":"U001"}` |
+| 2 | The Java tool looks up Alice in an in-memory map. | `ToolResult(SUCCESS, userId="U001")` |
 | 3 | The graph turns the ID into the next prompt. | `Get order for userId: U001` |
 | 4 | The router selects the order lookup. | `order_tool(userId="U001")` |
 | 5 | The tool finds the matching order. The API returns its text directly. | `MacBook Air M2, Qty: 1, ₹99,000` |
@@ -28,23 +28,40 @@ If the name is missing from the map, the first tool returns `User not found.` an
 
 ## How the graph works
 
-[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) defines two nodes and two conditional edges. A new graph is compiled and invoked for each request.
+[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) defines two nodes and conditional edges controlled by explicit workflow states. A new graph is compiled and invoked for each request.
 
 ```mermaid
 flowchart TD
     Start([START]) --> Router["router_agent · select a tool"]
-    Router -->|TOOL| Tools["tools_node · execute Java method"]
-    Router -->|NO_TOOL| Finish([END])
-    Tools -->|AGAIN| Router
-    Tools -->|DONE| Finish
+    Router -->|EXECUTE| Tools["tools_node · execute Java method"]
+    Router -->|FAILED| Finish([END])
+    Tools -->|ROUTE · user ID resolved| Router
+    Tools -->|EXECUTE · unknown-tool fallback| Tools
+    Tools -->|COMPLETE or FAILED| Finish
 ```
 
-1. **Initialize state.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the question and a memory ID. [SimpleState](src/main/java/com/responsive/chatbot/poc/model/SimpleState.java) appends updates to `messages` and keeps the latest `memoryId`.
-2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the latest message to Mistral through LangChain4j. The [router prompt](src/main/java/com/responsive/chatbot/poc/configuration/OllamaModelConfiguration.java) lists Spring tool definitions in priority order. A [guardrail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests a retry for invalid JSON or an unknown tool name. The node adds the memory ID to the arguments.
-3. **Execute the call.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) converts the JSON into a LangChain4j request. [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java) uses reflection to match the requested name to a Java method annotated with `@Tool`.
-4. **Continue or finish.** A user ID triggers the next order prompt. If the executor reports an unknown tool and the graph can recover the question, it sends a general-chat fallback through the router. Other results end the graph. The controller returns the last message.
+### Structured graph state
 
-The graph includes a `NO_TOOL` exit, though the guardrail normally requires a tool call. Even an ordinary conversation goes through a tool.
+[SimpleState](src/main/java/com/responsive/chatbot/poc/model/SimpleState.java) defines a separate channel for each workflow value.
+
+| Channel | Type | Merge behavior |
+| --- | --- | --- |
+| `query` | String | Original user question |
+| `prompt` | String | Replace with the current routing prompt |
+| `memoryId` | String | The session identifier from the application |
+| `pendingTool` | [ToolCall](src/main/java/com/responsive/chatbot/poc/model/ToolCall.java) | Replace with the next validated tool request; remove after execution |
+| `toolHistory` | List of ToolExecution records | Append one numbered call/result record per invocation |
+| `status` | ROUTE, EXECUTE, COMPLETE, FAILED | Replace with the next workflow state |
+| `finalResponse` | String | Set the terminal API response |
+
+A `ToolCall` contains the tool name and immutable string arguments. A [ToolResult](src/main/java/com/responsive/chatbot/poc/model/ToolResult.java) contains a typed outcome (`SUCCESS`, `NOT_FOUND`, `UNKNOWN_TOOL`, or `FAILED`), output text and an optional resolved user ID. The graph uses these outcome fields and status values to select edges.
+
+1. **Initialize.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the original question and memory ID. The graph starts in `ROUTE` with the question as its first prompt.
+2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the current prompt to Mistral. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts the JSON once into a typed request, dropping any model-supplied memory ID.
+3. **Execute a tool.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) passes the typed request and the graph's session ID to [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java). The executor uses the tool's annotated Java method and returns an explicit result. The node appends the invocation to history and clears the pending request.
+4. **Continue or finish.** A successful user lookup supplies a user ID and a new order prompt, returning the graph to the router. An unknown tool that reaches the executor triggers a single direct general-chat fallback using the original question. All other results terminate with a final response. A four-tool-call budget bounds repeated routing and fallback.
+
+For an Alice lookup the history contains two records, one with the resolved ID and one with the order data. The endpoint returns the final response field directly. Text like `user_tool` appearing in a generated answer has no effect on routing.
 
 ## Six tools behind one endpoint
 
@@ -136,6 +153,5 @@ To follow the two calls, look for `user_tool` and then `order_tool` in the appli
 ## Prototype boundaries
 
 - **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message in-memory window](src/main/java/com/responsive/chatbot/poc/util/SessionMemoryManager.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
-- **Routing.** The order sequence is explicitly coded. Routing checks message text, and the guardrail validates the tool name without checking the full argument schema.
-- **State updates.** The tool node returns the accumulated message list to an append channel. That can duplicate earlier entries. Returning only the new result would keep history compact.
+- **Routing.** The order sequence is explicitly coded. Dynamic tool planning and persistent graph checkpoints are future work. Tool argument validation currently checks the required string parameter for each tool.
 - **Test coverage.** The [Spring Boot test](src/test/java/com/responsive/chatbot/poc/PocApplicationTests.java) checks context startup. Automated tests for routing, fallback and retrieval are still open work.

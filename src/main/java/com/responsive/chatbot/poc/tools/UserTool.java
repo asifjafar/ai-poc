@@ -2,12 +2,10 @@ package com.responsive.chatbot.poc.tools;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.generateUserMap;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.ToolMetadata;
+import com.responsive.chatbot.poc.model.ToolResult;
 import dev.langchain4j.agent.tool.Tool;
 import java.util.Map;
-import java.util.Objects;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -35,8 +33,6 @@ public class UserTool implements ToolDefinition {
                     - Questions about someone’s location, job, or identity
                     """;
 
-  private static final String USER_NOT_FOUND = "Not Found.";
-
   @Override
   public String name() {
     return TOOL_NAME;
@@ -62,15 +58,8 @@ public class UserTool implements ToolDefinition {
   }
 
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public String searchUserId(String memoryId, String username) throws JsonProcessingException {
-    String userId = generateUserMap().getOrDefault(username, USER_NOT_FOUND);
-    if (Objects.equals(userId, USER_NOT_FOUND)) {
-      return "User not found.";
-    }
-    Map<String, Object> serializableResult =
-        Map.of(
-            "tool_call", TOOL_NAME,
-            "result", userId);
-    return new ObjectMapper().writeValueAsString(serializableResult);
+  public ToolResult searchUserId(String memoryId, String username) {
+    String userId = generateUserMap().get(username);
+    return userId == null ? ToolResult.notFound("User not found.") : ToolResult.userFound(userId);
   }
 }

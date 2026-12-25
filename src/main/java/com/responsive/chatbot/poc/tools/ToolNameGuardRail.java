@@ -48,6 +48,12 @@ public class ToolNameGuardRail implements OutputGuardrail {
                                 """);
       }
 
+      if (!root.path("arguments").isObject()) {
+        return reprompt(
+            "Missing or invalid arguments object.",
+            "Return a JSON object with tool_call and an arguments object containing string values.");
+      }
+
       return success();
 
     } catch (Exception e) {

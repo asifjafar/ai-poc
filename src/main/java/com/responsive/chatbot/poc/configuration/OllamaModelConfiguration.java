@@ -9,7 +9,6 @@ import dev.langchain4j.model.chat.request.ResponseFormat;
 import dev.langchain4j.model.ollama.OllamaChatModel;
 import dev.langchain4j.model.ollama.OllamaLanguageModel;
 import dev.langchain4j.service.AiServices;
-import dev.langchain4j.service.tool.ToolExecutor;
 import java.util.Comparator;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -71,7 +70,7 @@ public class OllamaModelConfiguration {
   }
 
   @Bean
-  public ToolExecutor toolExecutor(
+  public SimpleToolExecutor toolExecutor(
       VectorStoreService vectorStoreService,
       OllamaLanguageModel languageModel,
       WebClient webClient,
