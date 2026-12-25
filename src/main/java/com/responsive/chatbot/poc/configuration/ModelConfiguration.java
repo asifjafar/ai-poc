@@ -4,75 +4,66 @@ import com.responsive.chatbot.poc.service.MyAgent;
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import com.responsive.chatbot.poc.tools.*;
 import com.responsive.chatbot.poc.util.SessionMemoryManager;
-import dev.langchain4j.model.chat.request.ResponseFormat;
-import dev.langchain4j.model.ollama.OllamaChatModel;
-import dev.langchain4j.model.ollama.OllamaLanguageModel;
-import dev.langchain4j.service.AiServices;
+import dev.langchain4j.data.message.AiMessage;
 import java.util.Comparator;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.reactive.function.client.WebClient;
 
 @Configuration
-public class OllamaModelConfiguration {
+public class ModelConfiguration {
 
   @Bean
-  public OllamaLanguageModel createLanguageModel() {
-    return OllamaLanguageModel.builder()
-        .baseUrl("http://localhost:11434")
-        .modelName("mistral")
-        .temperature(0.0)
-        .build();
-  }
-
-  @Bean
-  public OllamaChatModel createChatModel() {
-    return OllamaChatModel.builder()
-        .baseUrl("http://localhost:11434")
-        .modelName("mistral")
-        .temperature(0.0)
-        .responseFormat(ResponseFormat.JSON)
-        .maxRetries(10)
-        //                .logRequests(true)
-        //                .logResponses(true)
-        .build();
-  }
-
-  @Bean("rerankingChatModel")
-  public OllamaChatModel rerankingChatModel() {
-    return OllamaChatModel.builder()
-        .baseUrl("http://localhost:11434")
-        .modelName("mistral")
-        .temperature(0.0)
-        .responseFormat(ResponseFormat.JSON)
-        .numCtx(16384)
-        .numPredict(256)
-        .maxRetries(0)
-        .timeout(java.time.Duration.ofSeconds(60))
-        .build();
+  public ChatClient modelClient(ChatModel model) {
+    return ChatClient.create(model);
   }
 
   @Bean
   public MyAgent agent(
-      @Qualifier("createChatModel") OllamaChatModel model,
+      ChatClient client,
       ApplicationContext context,
-      SessionMemoryManager sessionMemoryManager) {
-    return AiServices.builder(MyAgent.class)
-        .chatModel(model)
-        .maxSequentialToolsInvocations(3)
-        .outputGuardrails(new ToolNameGuardRail())
-        //        .chatMemoryProvider(sessionMemoryManager)
-        .systemMessageProvider((m) -> buildRouterPrompt(context))
-        .build();
+      org.springframework.core.env.Environment environment) {
+    return input -> {
+      String prompt = input;
+      ToolNameGuardRail guard = new ToolNameGuardRail();
+      for (int attempt = 0; attempt < 3; attempt++) {
+        var reply =
+            AiMessage.from(
+                client
+                    .prompt()
+                    .options(
+                        "ollama".equals(environment.getProperty("spring.ai.model.chat"))
+                            ? org.springframework.ai.ollama.api.OllamaChatOptions.builder()
+                                .format("json")
+                                .numPredict(256)
+                                .numCtx(4096)
+                                .build()
+                            : org.springframework.ai.chat.prompt.ChatOptions.builder()
+                                .maxTokens(256)
+                                .build())
+                    .system(buildRouterPrompt(context))
+                    .user(prompt)
+                    .call()
+                    .content());
+        var validation = guard.validate(reply);
+        if (validation.failures().isEmpty()) {
+          return reply;
+        }
+        prompt =
+            input + "\nReturn a valid planner JSON action. " + validation.getReprompt().orElse("");
+      }
+      throw new IllegalStateException("Planner did not return a valid action");
+    };
   }
 
   @Bean
   public SimpleToolExecutor toolExecutor(
       VectorStoreService vectorStoreService,
-      OllamaLanguageModel languageModel,
+      ChatClient languageModel,
       WebClient webClient,
       SessionMemoryManager sessionMemoryManager) {
     return new SimpleToolExecutor(
@@ -123,6 +114,10 @@ public class OllamaModelConfiguration {
                 Return final order details without intermediate lookup IDs. A missing lookup result can answer
                 that part of the question. With zero remaining calls, select the best available results.
                 An empty history always requires a tool call. Never invent step numbers or answers.
+                Example: question "What did Alice order?" and history
+                [{"step":1,"tool":"user_tool","arguments":{"username":"Alice"},
+                  "status":"SUCCESS","outputPreview":"U001"}]
+                Next action: {"tool_call":"order_tool","arguments":{"userId":"U001"}}
                 Example: question "What did Bob order?" with history
                 step 1 user_tool SUCCESS "U002", step 2 order_tool SUCCESS "Kindle, Qty: 2".
                 Correct next action: {"tool_call":"finish","arguments":{"steps":[2]}}

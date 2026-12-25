@@ -1,7 +1,6 @@
 package com.responsive.chatbot.poc.service;
 
 import dev.langchain4j.data.embedding.Embedding;
-import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.JsonWithInt;
@@ -16,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -29,11 +29,11 @@ public class VectorStoreService {
   private static final int RRF_K = 60;
   private static final double MAX_SCORE_DROP = 0.15;
   private final QdrantClient qdrantClient;
-  private final OllamaEmbeddingModel embeddingModel;
+  private final EmbeddingModel embeddingModel;
   private final PassageReranker reranker;
 
   public VectorStoreService(
-      QdrantClient qdrantClient, OllamaEmbeddingModel embeddingModel, PassageReranker reranker) {
+      QdrantClient qdrantClient, EmbeddingModel embeddingModel, PassageReranker reranker) {
     this.qdrantClient = qdrantClient;
     this.embeddingModel = embeddingModel;
     this.reranker = reranker;
@@ -73,7 +73,7 @@ public class VectorStoreService {
   private List<String> denseSearch(String userInput, String collectionName)
       throws InterruptedException {
     try {
-      Embedding queryEmbedding = embeddingModel.embed(userInput).content();
+      Embedding queryEmbedding = Embedding.from(embeddingModel.embed(userInput));
       Points.SearchPoints.Builder search =
           Points.SearchPoints.newBuilder()
               .setCollectionName(collectionName)
@@ -148,7 +148,7 @@ public class VectorStoreService {
                       .setLimit(SEED_LIMIT + EXPANSION_LIMIT)
                       .setScoreThreshold((float) (seeds.getFirst().getScore() - MAX_SCORE_DROP))
                       .setFilter(
-                          Points.Filter.newBuilder()
+                          io.qdrant.client.grpc.Common.Filter.newBuilder()
                               .addMust(
                                   ConditionFactory.matchValues(
                                       "cluster_id", List.copyOf(clusters))))

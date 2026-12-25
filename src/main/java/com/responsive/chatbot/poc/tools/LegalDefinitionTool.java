@@ -4,8 +4,8 @@ import static com.responsive.chatbot.poc.constants.AppConstant.CLAUSE_COLLECTION
 
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import dev.langchain4j.agent.tool.Tool;
-import dev.langchain4j.model.ollama.OllamaLanguageModel;
 import java.util.List;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -33,10 +33,9 @@ public class LegalDefinitionTool implements ToolDefinition {
                     """;
 
   private final VectorStoreService vectorStoreService;
-  private final OllamaLanguageModel languageModel;
+  private final ChatClient languageModel;
 
-  public LegalDefinitionTool(
-      VectorStoreService vectorStoreService, OllamaLanguageModel languageModel) {
+  public LegalDefinitionTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
     this.vectorStoreService = vectorStoreService;
     this.languageModel = languageModel;
   }
@@ -63,7 +62,7 @@ public class LegalDefinitionTool implements ToolDefinition {
                 %s
                 """
             .formatted(context, query);
-    return languageModel.generate(engineeredPrompt).content();
+    return languageModel.prompt().user(engineeredPrompt).call().content();
   }
 
   @Override

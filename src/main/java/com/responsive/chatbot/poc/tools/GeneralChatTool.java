@@ -10,10 +10,10 @@ import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.ChatMemory;
-import dev.langchain4j.model.ollama.OllamaLanguageModel;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -40,11 +40,10 @@ public class GeneralChatTool implements ToolDefinition {
           Always return ONLY the tool name and both parameters if the input qualifies or when no other tool is appropriate.
           """;
 
-  private final OllamaLanguageModel languageModel;
+  private final ChatClient languageModel;
   private final SessionMemoryManager sessionMemoryManager;
 
-  public GeneralChatTool(
-      OllamaLanguageModel languageModel, SessionMemoryManager sessionMemoryManager) {
+  public GeneralChatTool(ChatClient languageModel, SessionMemoryManager sessionMemoryManager) {
     this.languageModel = languageModel;
     this.sessionMemoryManager = sessionMemoryManager;
   }
@@ -56,7 +55,7 @@ public class GeneralChatTool implements ToolDefinition {
 
     String prompt = buildPrompt(memory.messages(), query);
     log.debug("Session [{}] → Prompt:\n{}", memoryId, prompt);
-    String response = languageModel.generate(prompt).content();
+    String response = languageModel.prompt().user(prompt).call().content();
 
     memory.add(aiMessage(response));
     return response;

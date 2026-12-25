@@ -2,9 +2,9 @@ package com.responsive.chatbot.poc.util;
 
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
-import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -13,9 +13,9 @@ public class SemanticChunker {
   private static final int MAX_SENTENCES = 6;
   private static final double MIN_SIMILARITY = 0.65;
   private static final int BATCH_SIZE = 32;
-  private final OllamaEmbeddingModel embeddingModel;
+  private final EmbeddingModel embeddingModel;
 
-  public SemanticChunker(OllamaEmbeddingModel embeddingModel) {
+  public SemanticChunker(EmbeddingModel embeddingModel) {
     this.embeddingModel = embeddingModel;
   }
 
@@ -67,7 +67,10 @@ public class SemanticChunker {
           texts.subList(i, Math.min(i + BATCH_SIZE, texts.size())).stream()
               .map(TextSegment::from)
               .toList();
-      List<Embedding> batch = embeddingModel.embedAll(segments).content();
+      List<Embedding> batch =
+          embeddingModel.embed(segments.stream().map(TextSegment::text).toList()).stream()
+              .map(Embedding::from)
+              .toList();
       if (batch.size() != segments.size()) {
         throw new IllegalStateException("Embedding count does not match input count");
       }
