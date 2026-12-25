@@ -19,10 +19,9 @@ public class ToolNameGuardRail implements OutputGuardrail {
 
       JsonNode root = mapper.readTree(content);
 
-      if (root.has("finish")) {
-        JsonNode steps = root.get("finish");
-        if (root.size() == 1
-            && steps.isArray()
+      if ("finish".equals(root.path("tool_call").asText())) {
+        JsonNode steps = root.path("arguments").path("steps");
+        if (steps.isArray()
             && !steps.isEmpty()
             && java.util.stream.StreamSupport.stream(steps.spliterator(), false)
                 .allMatch(
@@ -30,7 +29,8 @@ public class ToolNameGuardRail implements OutputGuardrail {
           return success();
         }
         return reprompt(
-            "Invalid finish action.", "Return only finish with a list of completed step numbers.");
+            "Invalid finish action.",
+            "Call finish with an arguments object containing a steps array of completed step numbers.");
       }
       if (!root.has("tool_call")) {
         return reprompt(

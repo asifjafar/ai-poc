@@ -111,20 +111,21 @@ public class OllamaModelConfiguration {
     sb.append(
         """
 
-                On every turn emit exactly one JSON object.
+                - finish {"steps":[step numbers]} — Call this when the history contains the answer.
+                On every turn emit exactly one tool_call JSON object.
                 To obtain missing information: {"tool_call":"tool_name","arguments":{"key":"value"}}.
                 Ground arguments in the question or completed steps. Preserve names and identifiers.
                 Decompose compound questions into tool-specific requests. Never repeat a completed call.
                 For example, a named order lookup first needs the user ID; use the returned ID to request the order.
                 On an ordinary chat question, call general_chat_tool with the original question.
                 Once the request is answered, select the step numbers whose outputs directly answer it:
-                {"finish":[2]}. For multiple answers select all relevant steps in question order.
+                {"tool_call":"finish","arguments":{"steps":[2]}}. For multiple answers select all relevant steps in question order.
                 Return final order details without intermediate lookup IDs. A missing lookup result can answer
                 that part of the question. With zero remaining calls, select the best available results.
                 An empty history always requires a tool call. Never invent step numbers or answers.
                 Example: question "What did Bob order?" with history
                 step 1 user_tool SUCCESS "U002", step 2 order_tool SUCCESS "Kindle, Qty: 2".
-                Correct next action: {"finish":[2]}
+                Correct next action: {"tool_call":"finish","arguments":{"steps":[2]}}
                 Never call general_chat_tool to rephrase an answer already present in history.
                 """);
 

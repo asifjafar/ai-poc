@@ -39,8 +39,8 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   private Map<String, Object> decide(SimpleState state, String input, boolean allowCorrection)
       throws Exception {
     JsonNode response = MAPPER.readTree(chatAgent.chat(input).text());
-    if (response.has("finish")) {
-      return finish(state, response);
+    if ("finish".equals(response.path("tool_call").asText())) {
+      return finish(state, response.path("arguments").path("steps"));
     }
     if (state.toolHistory().size() >= SimpleState.MAX_TOOL_CALLS) {
       return failure("Tool execution limit reached.");
@@ -70,7 +70,7 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
             state,
             input
                 + "\nYour previous action repeated a completed call. "
-                + "Select the step(s) that answer the question using {\"finish\":[stepNumbers]}, "
+                + "Select the step(s) that answer the question using {\"tool_call\":\"finish\",\"arguments\":{\"steps\":[stepNumbers]}}, "
                 + "or call a different tool only for information still missing.",
             false);
       }
@@ -111,10 +111,9 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
                 : "Which part of the question still needs data? If all parts are answered, return finish with the relevant step numbers."));
   }
 
-  private Map<String, Object> finish(SimpleState state, JsonNode response) {
-    JsonNode selected = response.path("finish");
+  private Map<String, Object> finish(SimpleState state, JsonNode selected) {
     var history = state.toolHistory();
-    if (response.size() != 1 || !selected.isArray() || selected.isEmpty()) {
+    if (!selected.isArray() || selected.isEmpty()) {
       return failure("Invalid final result selection.");
     }
     List<String> answers = new ArrayList<>();
