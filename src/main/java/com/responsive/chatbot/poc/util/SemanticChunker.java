@@ -15,10 +15,12 @@ public class SemanticChunker {
   private static final int BATCH_SIZE = 32;
   private final EmbeddingModel embeddingModel;
 
+  /** Initializes semantic chunking with the configured embedding model. */
   public SemanticChunker(EmbeddingModel embeddingModel) {
     this.embeddingModel = embeddingModel;
   }
 
+  /** Groups adjacent sentences by embedding similarity while limiting each chunk size. */
   public List<String> chunk(String text) {
     List<String> sentences = new ArrayList<>();
     for (String sentence : PDFUtil.sentences(text)) {

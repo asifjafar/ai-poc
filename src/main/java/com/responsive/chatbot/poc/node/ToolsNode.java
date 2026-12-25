@@ -16,10 +16,12 @@ public class ToolsNode implements NodeAction<SimpleState> {
   private static final Logger log = LoggerFactory.getLogger(ToolsNode.class);
   private final SimpleToolExecutor executor;
 
+  /** Creates the execution node using the registered tool executor. */
   public ToolsNode(SimpleToolExecutor executor) {
     this.executor = executor;
   }
 
+  /** Executes the pending tool, records its outcome and determines the next graph transition. */
   @Override
   public Map<String, Object> apply(SimpleState state) {
     ToolCall call = state.pendingTool();

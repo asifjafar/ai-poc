@@ -35,11 +35,15 @@ public class LegalDefinitionTool implements ToolDefinition {
   private final VectorStoreService vectorStoreService;
   private final ChatClient languageModel;
 
+  /**
+   * Initializes the legal definition tool with document retrieval and the configured chat client.
+   */
   public LegalDefinitionTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
     this.vectorStoreService = vectorStoreService;
     this.languageModel = languageModel;
   }
 
+  /** Retrieves legal passages and generates an answer grounded in the retrieved context. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public String search(String memoryId, String query) {
     List<String> matchedChunks = vectorStoreService.searchVectorStore(query, CLAUSE_COLLECTION);
@@ -65,11 +69,13 @@ public class LegalDefinitionTool implements ToolDefinition {
     return languageModel.prompt().user(engineeredPrompt).call().content();
   }
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;

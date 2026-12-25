@@ -24,10 +24,12 @@ public class QuoteTool implements ToolDefinition {
                     """;
   private final WebClient webClient;
 
+  /** Creates the quote tool using the configured HTTP client. */
   public QuoteTool(WebClient webClient) {
     this.webClient = webClient;
   }
 
+  /** Fetches a motivational quote from the configured quote service. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public Object execute(String memoryId, String arg) {
     QuoteResponse quote = getQuoteOfTheDay();
@@ -44,11 +46,13 @@ public class QuoteTool implements ToolDefinition {
         .block(); // Get the first (and only) quote
   }
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;

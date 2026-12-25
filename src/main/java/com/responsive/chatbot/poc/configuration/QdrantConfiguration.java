@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class QdrantConfiguration {
 
+  /** Creates the Qdrant client used for document storage and retrieval. */
   @Bean
   public QdrantClient clientConfig() {
     QdrantGrpcClient grpc = QdrantGrpcClient.newBuilder("localhost", 6334, false).build();

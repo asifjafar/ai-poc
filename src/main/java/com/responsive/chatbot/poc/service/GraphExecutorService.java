@@ -24,11 +24,13 @@ public class GraphExecutorService {
   private final MyAgent chatAgent;
   private final SimpleToolExecutor toolExecutor;
 
+  /** Initializes the service with the planner and registered tool executor. */
   public GraphExecutorService(MyAgent chatAgent, SimpleToolExecutor toolExecutor) {
     this.chatAgent = chatAgent;
     this.toolExecutor = toolExecutor;
   }
 
+  /** Executes the graph for the given question and session, returning its terminal response. */
   public String runGraph(String query, String memoryId) {
     try {
       SimpleState output =

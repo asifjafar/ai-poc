@@ -18,6 +18,7 @@ public final class AppConstant {
           OrderDetailsTool.TOOL_NAME,
           LegalDefinitionTool.TOOL_NAME);
 
+  /** Returns the sample orders used by the order lookup tool. */
   public static List<CustomerOrderModel> generateDummyOrders() {
     return List.of(
         new CustomerOrderModel("ORD1001", "U001", "MacBook Air M2, Qty: 1, ₹99,000"),
@@ -48,6 +49,7 @@ public final class AppConstant {
         new CustomerOrderModel("ORD1025", "U025", "Sony PS5 DualSense Controller, Qty: 1, ₹6,000"));
   }
 
+  /** Returns the sample mapping from customer names to user identifiers. */
   public static Map<String, String> generateUserMap() {
     Map<String, String> userMap = new HashMap<>();
     userMap.put("Alice", "U001");

@@ -25,6 +25,7 @@ public class SimpleState extends AgentState {
     FAILED
   }
 
+  /** Records the numbered tool invocation and its outcome. */
   public record ToolExecution(int step, ToolCall call, ToolResult result) implements Serializable {}
 
   // Replace current workflow values and append completed tool invocations.
@@ -37,34 +38,42 @@ public class SimpleState extends AgentState {
           STATUS, Channels.base((prev, next) -> next),
           FINAL_RESPONSE, Channels.base((prev, next) -> next));
 
+  /** Creates graph state from the supplied channel values. */
   public SimpleState(Map<String, Object> initData) {
     super(initData);
   }
 
+  /** Creates the initial graph input for a question and session. */
   public static Map<String, Object> input(String query, String memoryId) {
     return Map.of(QUERY, query, MEMORY_ID, memoryId, STATUS, Status.ROUTE);
   }
 
+  /** Returns the original user question. */
   public String query() {
     return this.<String>value(QUERY).orElseThrow();
   }
 
+  /** Returns the application session identifier. */
   public String memoryId() {
     return this.<String>value(MEMORY_ID).orElseThrow();
   }
 
+  /** Returns the tool request awaiting execution. */
   public ToolCall pendingTool() {
     return this.<ToolCall>value(PENDING_TOOL).orElseThrow();
   }
 
+  /** Returns the ordered history of completed tool invocations. */
   public List<ToolExecution> toolHistory() {
     return this.<List<ToolExecution>>value(TOOL_HISTORY).orElse(List.of());
   }
 
+  /** Returns the current workflow status. */
   public Status status() {
     return this.<Status>value(STATUS).orElseThrow();
   }
 
+  /** Returns the terminal response when one has been set. */
   public Optional<String> finalResponse() {
     return this.value(FINAL_RESPONSE);
   }

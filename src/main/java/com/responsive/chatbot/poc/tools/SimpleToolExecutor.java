@@ -1,16 +1,13 @@
 package com.responsive.chatbot.poc.tools;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.model.ToolResult;
 import dev.langchain4j.agent.tool.Tool;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
-import dev.langchain4j.agent.tool.ToolSpecification;
-import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.service.tool.ToolExecutor;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -22,18 +19,17 @@ public class SimpleToolExecutor implements ToolExecutor {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final List<Object> tools;
 
+  /** Captures an immutable list of registered tool instances. */
   public SimpleToolExecutor(List<Object> tools) {
     this.tools = List.copyOf(tools);
   }
 
-  // Keep the LangChain4j executor adapter available for integrations.
+  /** Adapts a LangChain4j execution request to the typed tool executor. */
   @Override
   public String execute(ToolExecutionRequest request, Object memoryId) {
     try {
       Map<String, String> params =
-          MAPPER.readValue(
-              request.arguments(),
-              new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() {});
+          MAPPER.readValue(request.arguments(), new TypeReference<Map<String, String>>() {});
       String session = memoryId == null ? params.get("memoryId") : memoryId.toString();
       ToolResult result = execute(new ToolCall(request.name(), params), session);
       if (result.userId() != null) {
@@ -47,6 +43,7 @@ public class SimpleToolExecutor implements ToolExecutor {
     }
   }
 
+  /** Invokes the matching registered tool and returns its structured execution outcome. */
   public ToolResult execute(ToolCall call, String memoryId) {
     for (Object toolInstance : tools) {
       for (Method method : toolInstance.getClass().getDeclaredMethods()) {
@@ -87,37 +84,5 @@ public class SimpleToolExecutor implements ToolExecutor {
       }
     }
     return ToolResult.unknownTool(call.name());
-  }
-
-  public List<ToolSpecification> getToolSpecifications() {
-    List<ToolSpecification> specs = new ArrayList<>();
-
-    for (Object toolInstance : tools) {
-      for (Method method : toolInstance.getClass().getDeclaredMethods()) {
-        Tool annotation = method.getAnnotation(Tool.class);
-        if (annotation != null) {
-          // Dynamically infer common parameter names
-          List<String> paramNames = new ArrayList<>();
-          if (method.getParameterCount() == 2) {
-            paramNames.add("memoryId");
-            paramNames.add("query"); // or username/userId based on your logic
-          }
-
-          // Build minimal JSON Schema for known param combinations
-          JsonObjectSchema jsonSchema = null;
-
-          ToolSpecification spec =
-              ToolSpecification.builder()
-                  .name(annotation.name())
-                  .description(Arrays.toString(annotation.value()))
-                  .parameters(jsonSchema)
-                  .build();
-
-          specs.add(spec);
-        }
-      }
-    }
-
-    return specs;
   }
 }

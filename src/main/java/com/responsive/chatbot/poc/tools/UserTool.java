@@ -33,21 +33,25 @@ public class UserTool implements ToolDefinition {
                     - Questions about someone’s location, job, or identity
                     """;
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;
   }
 
+  /** {@inheritDoc} */
   @Override
   public int priority() {
     return 1;
   }
 
+  /** {@inheritDoc} */
   @Override
   public ToolMetadata metadata() {
     return new ToolMetadata(
@@ -57,6 +61,7 @@ public class UserTool implements ToolDefinition {
         Map.of("username", "<name only, like 'Bob'>"));
   }
 
+  /** Resolves a sample username to its user ID or returns a missing-user result. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public ToolResult searchUserId(String memoryId, String username) {
     String userId = generateUserMap().get(username);

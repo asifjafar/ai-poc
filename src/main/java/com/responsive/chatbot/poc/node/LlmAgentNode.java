@@ -1,5 +1,6 @@
 package com.responsive.chatbot.poc.node;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.SimpleState;
@@ -21,10 +22,12 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final MyAgent chatAgent;
 
+  /** Creates the planning node using the configured model agent. */
   public LlmAgentNode(MyAgent chatAgent) {
     this.chatAgent = chatAgent;
   }
 
+  /** Plans the next tool invocation or selects completed result steps from graph state. */
   @Override
   public Map<String, Object> apply(SimpleState state) {
     try {
@@ -79,8 +82,7 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
     return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
   }
 
-  private String planningInput(SimpleState state)
-      throws com.fasterxml.jackson.core.JsonProcessingException {
+  private String planningInput(SimpleState state) throws JsonProcessingException {
     List<Map<String, Object>> observations = new ArrayList<>();
     for (var step : state.toolHistory()) {
       String output = step.result().output();

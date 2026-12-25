@@ -12,6 +12,10 @@ public class ToolNameGuardRail implements OutputGuardrail {
 
   private static final ObjectMapper mapper = new ObjectMapper();
 
+  /**
+   * Validates the planner action JSON and requests a correction for unsupported or malformed
+   * actions.
+   */
   @Override
   public OutputGuardrailResult validate(AiMessage responseFromLLM) {
     try {

@@ -10,6 +10,9 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 /** Listwise relevance ranking using the local chat model. */
@@ -19,19 +22,21 @@ public class PassageReranker {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final ChatClient model;
 
-  private final org.springframework.ai.chat.prompt.ChatOptions rankingOptions;
+  private final ChatOptions rankingOptions;
 
-  public PassageReranker(ChatClient model, org.springframework.core.env.Environment environment) {
+  /**
+   * Initializes passage ranking with the configured chat client and provider-specific response
+   * options.
+   */
+  public PassageReranker(ChatClient model, Environment environment) {
     this.model = model;
     this.rankingOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
-            ? org.springframework.ai.ollama.api.OllamaChatOptions.builder()
-                .format("json")
-                .numPredict(256)
-                .build()
-            : org.springframework.ai.chat.prompt.ChatOptions.builder().maxTokens(256).build();
+            ? OllamaChatOptions.builder().format("json").numPredict(256).build()
+            : ChatOptions.builder().maxTokens(256).build();
   }
 
+  /** Ranks passages by relevance to the query and retains the input order if ranking fails. */
   public List<String> rerank(String query, List<String> passages) {
     if (passages.size() < 2) {
       return passages;

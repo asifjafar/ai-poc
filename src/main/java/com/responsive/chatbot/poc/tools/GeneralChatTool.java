@@ -43,11 +43,13 @@ public class GeneralChatTool implements ToolDefinition {
   private final ChatClient languageModel;
   private final SessionMemoryManager sessionMemoryManager;
 
+  /** Initializes general chat with the configured model client and session memory. */
   public GeneralChatTool(ChatClient languageModel, SessionMemoryManager sessionMemoryManager) {
     this.languageModel = languageModel;
     this.sessionMemoryManager = sessionMemoryManager;
   }
 
+  /** Generates a conversational answer using session history and saves the exchange in memory. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public String search(String memoryId, String query) {
     ChatMemory memory = sessionMemoryManager.get(memoryId);
@@ -61,11 +63,13 @@ public class GeneralChatTool implements ToolDefinition {
     return response;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;

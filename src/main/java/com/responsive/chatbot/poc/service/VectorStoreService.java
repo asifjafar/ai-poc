@@ -3,6 +3,7 @@ package com.responsive.chatbot.poc.service;
 import dev.langchain4j.data.embedding.Embedding;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
+import io.qdrant.client.grpc.Common;
 import io.qdrant.client.grpc.JsonWithInt;
 import io.qdrant.client.grpc.Points;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ public class VectorStoreService {
   private final EmbeddingModel embeddingModel;
   private final PassageReranker reranker;
 
+  /** Initializes retrieval with the Qdrant client, embedding model and passage reranker. */
   public VectorStoreService(
       QdrantClient qdrantClient, EmbeddingModel embeddingModel, PassageReranker reranker) {
     this.qdrantClient = qdrantClient;
@@ -39,6 +41,9 @@ public class VectorStoreService {
     this.reranker = reranker;
   }
 
+  /**
+   * Combines semantic and keyword retrieval, fuses their ranks and reranks the selected passages.
+   */
   public List<String> searchVectorStore(String userInput, String collectionName) {
     try {
       List<String> dense = denseSearch(userInput, collectionName);
@@ -148,7 +153,7 @@ public class VectorStoreService {
                       .setLimit(SEED_LIMIT + EXPANSION_LIMIT)
                       .setScoreThreshold((float) (seeds.getFirst().getScore() - MAX_SCORE_DROP))
                       .setFilter(
-                          io.qdrant.client.grpc.Common.Filter.newBuilder()
+                          Common.Filter.newBuilder()
                               .addMust(
                                   ConditionFactory.matchValues(
                                       "cluster_id", List.copyOf(clusters))))

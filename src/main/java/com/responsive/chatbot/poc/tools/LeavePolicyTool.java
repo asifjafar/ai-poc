@@ -36,11 +36,13 @@ public class LeavePolicyTool implements ToolDefinition {
   private final VectorStoreService vectorStoreService;
   private final ChatClient languageModel;
 
+  /** Initializes the leave-policy tool with document retrieval and the configured chat client. */
   public LeavePolicyTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
     this.vectorStoreService = vectorStoreService;
     this.languageModel = languageModel;
   }
 
+  /** Retrieves leave-policy passages and generates an answer using the retrieved context. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public String search(String memoryId, String query) {
     List<String> matchedChunks = vectorStoreService.searchVectorStore(query, POLICY_COLLECTION);
@@ -65,11 +67,13 @@ public class LeavePolicyTool implements ToolDefinition {
     return languageModel.prompt().user(engineeredPrompt).call().content();
   }
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;
