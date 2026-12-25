@@ -57,7 +57,7 @@ The graph includes a `NO_TOOL` exit, though the guardrail normally requires a to
 | [general_chat_tool](src/main/java/com/responsive/chatbot/poc/tools/GeneralChatTool.java) | What name did I tell you? | Builds a prompt using recent chat history |
 | [quote_tool](src/main/java/com/responsive/chatbot/poc/tools/QuoteTool.java) | Give me a motivational quote. | Calls the external ZenQuotes API |
 
-### Semantic chunking and cluster-aware retrieval
+### Semantic chunking and hybrid retrieval
 
 [DocumentUtil](src/main/java/com/responsive/chatbot/poc/util/DocumentUtil.java) indexes the bundled legal PDF and leave-policy text at startup.
 
@@ -75,25 +75,37 @@ flowchart TD
     J --> K[Find non-noise cluster IDs]
     K --> L[Filtered vector search]
     G --> L
-    J --> M[Deduplicate context]
+    J --> M[Dense candidates]
     L --> M
-    M --> N[Mistral answer]
+    H --> P[BM25 keyword search]
+    G --> P
+    M --> Q[Reciprocal rank fusion]
+    P --> Q
+    Q --> R[Mistral relevance reranking]
+    R --> N[Mistral answer]
 ```
 
 [SemanticChunker](src/main/java/com/responsive/chatbot/poc/util/SemanticChunker.java) embeds adjacent sentences with `nomic-embed-text` and compares their cosine similarity. A similarity below 0.65 starts a new chunk. Each chunk is capped at six sentences and 1,800 characters. Very long individual sentences are split into bounded pieces. Sentence order is preserved, and chunk boundaries contain no random choices.
 
 The finished chunks are embedded again so each vector represents its full passage. Tribuo HDBSCAN groups those vectors using cosine distance, a minimum cluster size of three and two nearest neighbors. The assigned training labels are stored with the original chunk in Qdrant. Noise (label 0) remains searchable by vector similarity.
 
-[VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) uses two stages:
+#### Hybrid search and reranking
 
-1. Retrieve the five best vector matches across the collection.
-2. Run a filtered vector search over the non-noise clusters represented in those matches. Keep up to three additional unique passages whose cosine score is within 0.15 of the strongest initial match. If no eligible clusters exist or the expansion request fails, retain the original matches.
+[VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) retrieves and ranks passages in three stages.
 
-The resulting context contains up to eight distinct passages. Both RAG tools return a retrieval message when no context is available.
+1. **Candidate retrieval.** Dense search returns five global cosine matches and up to three additional matches from relevant non-noise clusters. Cluster matches must be within 0.15 of the best global cosine score. Independently, [Bm25Search](src/main/java/com/responsive/chatbot/poc/service/Bm25Search.java) ranks the collection by exact query terms, using term frequency, inverse document frequency and document-length normalization (k1 = 1.2, b = 0.75). It returns up to eight keyword matches. Case-insensitive Unicode word/number tokenization preserves exact terms such as section numbers and legal definitions.
+2. **Reciprocal rank fusion (RRF).** Merge the two ordered result lists by passage text. Each passage receives a score of the sum of 1 / (60 + rank) across the lists in which it appears. This combines the dense and lexical rankings without requiring cosine and BM25 scores to share a scale. Forward up to 12 unique candidates.
+3. **Listwise LLM reranking.** [PassageReranker](src/main/java/com/responsive/chatbot/poc/service/PassageReranker.java) sends the query and numbered candidate passages to the local Mistral model. The model ranks the passages by relevance and returns JSON containing their IDs. The application validates that each candidate ID occurs exactly once, then sends up to eight of the original passages to the answer-generation tool. Invalid rankings or failed inference fall back to RRF order.
 
-The similarity threshold and HDBSCAN parameters are initial heuristics. Their impact on retrieval quality needs evaluation using representative questions.
+For example, a query such as `What does section 3 say about an affidavit?` can benefit from both dense retrieval for related provisions and keyword matching for the exact term "affidavit" and section number. Fusion brings those results together and reranking prioritizes passages that address the full query.
 
-**Collection migration.** The new pipeline uses `legal_clauses_semantic_v1` and `leave_policy_semantic_v1`. Startup populates these collections when missing or empty, and both tools query the corresponding names. Existing collections stay available. First startup after upgrading recalculates embeddings; subsequent startups reuse the populated collections.
+If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the RAG tool reports that it found no context. The reranker uses a dedicated JSON chat configuration with a 16,384-token context window and a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
+
+The bundled document collections are small, so BM25 reads their text payloads using paginated Qdrant scroll requests and calculates corpus-wide document frequencies in Java. This keeps hybrid retrieval compatible with existing collections and avoids re-indexing. For large collections, a persistent inverted index or native sparse-vector search would remove the per-query corpus scan.
+
+The retrieval settings and model ranking are initial heuristics. Their impact on answer quality and latency needs evaluation on representative questions.
+
+**Collection storage.** The semantic ingestion pipeline uses `legal_clauses_semantic_v1` and `leave_policy_semantic_v1`. Startup populates these collections when missing or empty, and both tools query the corresponding names. Existing collections stay available. Existing semantic collections are reused by hybrid search; no new chunk embeddings are needed for this update.
 
 ## Run locally
 
