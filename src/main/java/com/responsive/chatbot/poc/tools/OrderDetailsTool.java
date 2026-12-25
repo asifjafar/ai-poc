@@ -3,6 +3,7 @@ package com.responsive.chatbot.poc.tools;
 import static com.responsive.chatbot.poc.constants.AppConstant.generateDummyOrders;
 
 import com.responsive.chatbot.poc.model.ToolMetadata;
+import com.responsive.chatbot.poc.model.ToolResult;
 import dev.langchain4j.agent.tool.Tool;
 import java.util.Map;
 import org.springframework.stereotype.Component;
@@ -56,11 +57,11 @@ public class OrderDetailsTool implements ToolDefinition {
   }
 
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public String getOrderDetails(String memoryId, String userId) {
+  public ToolResult getOrderDetails(String memoryId, String userId) {
     return generateDummyOrders().stream()
         .filter(x -> x.getUserId().equals(userId))
-        .toList()
-        .getLast()
-        .getOrderDetails();
+        .reduce((first, last) -> last)
+        .map(order -> ToolResult.success(order.getOrderDetails()))
+        .orElseGet(() -> ToolResult.notFound("Order not found."));
   }
 }
