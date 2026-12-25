@@ -116,7 +116,7 @@ The finished chunks are embedded again so each vector represents its full passag
 
 For example, a query such as `What does section 3 say about an affidavit?` can benefit from both dense retrieval for related provisions and keyword matching for the exact term "affidavit" and section number. Fusion brings those results together and reranking prioritizes passages that address the full query.
 
-If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the RAG tool reports that it found no context. The reranker uses a dedicated JSON chat configuration with a 16,384-token context window and a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
+If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the RAG tool reports that it found no context. The reranker uses the selected Spring AI chat client with a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
 
 The bundled document collections are small, so BM25 reads their text payloads using paginated Qdrant scroll requests and calculates corpus-wide document frequencies in Java. This keeps hybrid retrieval compatible with existing collections and avoids re-indexing. For large collections, a persistent inverted index or native sparse-vector search would remove the per-query corpus scan.
 
@@ -155,3 +155,16 @@ To follow the two calls, look for `user_tool` and then `order_tool` in the appli
 - **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message in-memory window](src/main/java/com/responsive/chatbot/poc/util/SessionMemoryManager.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
 - **Routing.** Mistral chooses each next action within a four-tool budget. Planning quality depends on model output and the available history preview. Tool argument validation currently checks the required string parameter for each tool.
 - **Test coverage.** The [Spring Boot test](src/test/java/com/responsive/chatbot/poc/PocApplicationTests.java) checks context startup. Automated tests for routing, fallback and retrieval are still open work.
+
+
+## Spring AI model providers
+
+Spring AI handles planning, passage reranking, answer generation and embeddings. The default provider is local Ollama, with Mistral for chat and nomic-embed-text for embeddings. LangGraph4j orchestrates tools. Existing LangChain4j message, memory and tool adapter types remain in the code.
+
+Run with JDK 21 using `sh ./mvnw spring-boot:run`. Local services must be available at Ollama port 11434 and Qdrant gRPC port 6334.
+
+To use Azure OpenAI for chat, set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_DEPLOYMENT`, then activate `SPRING_PROFILES_ACTIVE=azure`. Planning, reranking and answer generation will use that deployment. Embeddings continue through local nomic-embed-text so existing collections remain compatible. Azure requires a deployed chat model and valid credentials.
+
+Dependencies upgraded in this migration include Spring Boot 3.5.16, Spring AI 1.1.8, LangGraph4j 1.9.15, Qdrant Java client 1.21.0 and PDFBox 2.0.37. The build retains Java 21 and the Spring Boot 3.5 compatibility line.
+
+Local planning uses JSON mode, a 4,096-token context and up to 256 generated tokens. Answer generation uses an 8,192-token context and up to 1,024 generated tokens. Azure uses the configured deployment with the planner response capped at 256 tokens.

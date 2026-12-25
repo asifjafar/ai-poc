@@ -4,8 +4,8 @@ import static com.responsive.chatbot.poc.constants.AppConstant.POLICY_COLLECTION
 
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import dev.langchain4j.agent.tool.Tool;
-import dev.langchain4j.model.ollama.OllamaLanguageModel;
 import java.util.List;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -34,9 +34,9 @@ public class LeavePolicyTool implements ToolDefinition {
                     Only use this tool if the user's intent clearly matches one of the above leave-related categories.""";
 
   private final VectorStoreService vectorStoreService;
-  private final OllamaLanguageModel languageModel;
+  private final ChatClient languageModel;
 
-  public LeavePolicyTool(VectorStoreService vectorStoreService, OllamaLanguageModel languageModel) {
+  public LeavePolicyTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
     this.vectorStoreService = vectorStoreService;
     this.languageModel = languageModel;
   }
@@ -62,7 +62,7 @@ public class LeavePolicyTool implements ToolDefinition {
     """
             .formatted(context, query);
 
-    return languageModel.generate(engineeredPrompt).content();
+    return languageModel.prompt().user(engineeredPrompt).call().content();
   }
 
   @Override
