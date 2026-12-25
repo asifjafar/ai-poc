@@ -28,44 +28,55 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   @Override
   public Map<String, Object> apply(SimpleState state) {
     try {
-      JsonNode response = MAPPER.readTree(chatAgent.chat(planningInput(state)).text());
-      if (response.has("finish")) {
-        return finish(state, response);
-      }
-      if (state.toolHistory().size() >= SimpleState.MAX_TOOL_CALLS) {
-        return failure("Tool execution limit reached.");
-      }
-      JsonNode name = response.path("tool_call");
-      JsonNode arguments = response.path("arguments");
-      if (!name.isTextual() || name.asText().isBlank() || !arguments.isObject()) {
-        throw new IllegalArgumentException("Expected a tool name and arguments object");
-      }
-      Map<String, String> values = new HashMap<>();
-      var fields = arguments.fields();
-      while (fields.hasNext()) {
-        var field = fields.next();
-        if ("memoryId".equals(field.getKey())) {
-          continue; // Session identity comes from graph input.
-        }
-        if (!field.getValue().isTextual()) {
-          throw new IllegalArgumentException("Tool arguments must be strings");
-        }
-        values.put(field.getKey(), field.getValue().asText());
-      }
-
-      ToolCall call = new ToolCall(name.asText(), values);
-      if (state.toolHistory().stream().anyMatch(step -> step.call().equals(call))) {
-        return failure("The planner requested a repeated tool call.");
-      }
-      return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
+      String input = planningInput(state);
+      return decide(state, input, true);
     } catch (Exception e) {
-      log.warn("Could not obtain a valid tool request", e);
-      return Map.of(
-          SimpleState.STATUS,
-          SimpleState.Status.FAILED,
-          SimpleState.FINAL_RESPONSE,
-          "Unable to select a tool for this request.");
+      log.warn("Could not obtain a valid planner decision", e);
+      return failure("Unable to select a tool for this request.");
     }
+  }
+
+  private Map<String, Object> decide(SimpleState state, String input, boolean allowCorrection)
+      throws Exception {
+    JsonNode response = MAPPER.readTree(chatAgent.chat(input).text());
+    if (response.has("finish")) {
+      return finish(state, response);
+    }
+    if (state.toolHistory().size() >= SimpleState.MAX_TOOL_CALLS) {
+      return failure("Tool execution limit reached.");
+    }
+    JsonNode name = response.path("tool_call");
+    JsonNode arguments = response.path("arguments");
+    if (!name.isTextual() || name.asText().isBlank() || !arguments.isObject()) {
+      throw new IllegalArgumentException("Expected a tool name and arguments object");
+    }
+    Map<String, String> values = new HashMap<>();
+    var fields = arguments.fields();
+    while (fields.hasNext()) {
+      var field = fields.next();
+      if ("memoryId".equals(field.getKey())) {
+        continue; // Session identity comes from graph input.
+      }
+      if (!field.getValue().isTextual()) {
+        throw new IllegalArgumentException("Tool arguments must be strings");
+      }
+      values.put(field.getKey(), field.getValue().asText());
+    }
+
+    ToolCall call = new ToolCall(name.asText(), values);
+    if (state.toolHistory().stream().anyMatch(step -> step.call().equals(call))) {
+      if (allowCorrection) {
+        return decide(
+            state,
+            input
+                + "\nYour previous action repeated a completed call. "
+                + "Select the step(s) that answer the question using {\"finish\":[stepNumbers]}, "
+                + "or call a different tool only for information still missing.",
+            false);
+      }
+      return failure("The planner requested a repeated tool call.");
+    }
+    return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
   }
 
   private String planningInput(SimpleState state)
@@ -93,7 +104,11 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
             "remainingCalls",
             SimpleState.MAX_TOOL_CALLS - observations.size(),
             "history",
-            observations));
+            observations,
+            "nextDecision",
+            observations.isEmpty()
+                ? "Choose the first tool."
+                : "Which part of the question still needs data? If all parts are answered, return finish with the relevant step numbers."));
   }
 
   private Map<String, Object> finish(SimpleState state, JsonNode response) {
