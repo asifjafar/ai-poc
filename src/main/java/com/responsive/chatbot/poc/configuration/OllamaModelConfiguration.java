@@ -12,6 +12,7 @@ import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.ToolExecutor;
 import java.util.Comparator;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -41,9 +42,23 @@ public class OllamaModelConfiguration {
         .build();
   }
 
+  @Bean("rerankingChatModel")
+  public OllamaChatModel rerankingChatModel() {
+    return OllamaChatModel.builder()
+        .baseUrl("http://localhost:11434")
+        .modelName("mistral")
+        .temperature(0.0)
+        .responseFormat(ResponseFormat.JSON)
+        .numCtx(16384)
+        .numPredict(256)
+        .maxRetries(0)
+        .timeout(java.time.Duration.ofSeconds(60))
+        .build();
+  }
+
   @Bean
   public MyAgent agent(
-      OllamaChatModel model,
+      @Qualifier("createChatModel") OllamaChatModel model,
       ApplicationContext context,
       SessionMemoryManager sessionMemoryManager) {
     return AiServices.builder(MyAgent.class)
