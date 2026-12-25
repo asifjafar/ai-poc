@@ -114,6 +114,10 @@ public class ModelConfiguration {
                 Return final order details without intermediate lookup IDs. A missing lookup result can answer
                 that part of the question. With zero remaining calls, select the best available results.
                 An empty history always requires a tool call. Never invent step numbers or answers.
+                Example: question "What did Alice order?" and history
+                [{"step":1,"tool":"user_tool","arguments":{"username":"Alice"},
+                  "status":"SUCCESS","outputPreview":"U001"}]
+                Next action: {"tool_call":"order_tool","arguments":{"userId":"U001"}}
                 Example: question "What did Bob order?" with history
                 step 1 user_tool SUCCESS "U002", step 2 order_tool SUCCESS "Kindle, Qty: 2".
                 Correct next action: {"tool_call":"finish","arguments":{"steps":[2]}}
