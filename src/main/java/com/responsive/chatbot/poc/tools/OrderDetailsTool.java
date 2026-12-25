@@ -32,21 +32,25 @@ public class OrderDetailsTool implements ToolDefinition {
                        Returns:
                     - A list of ordered items including product name, quantity, and price.""";
 
+  /** {@inheritDoc} */
   @Override
   public String name() {
     return TOOL_NAME;
   }
 
+  /** {@inheritDoc} */
   @Override
   public String description() {
     return TOOL_DESCRIPTION;
   }
 
+  /** {@inheritDoc} */
   @Override
   public int priority() {
     return 2;
   }
 
+  /** {@inheritDoc} */
   @Override
   public ToolMetadata metadata() {
     return new ToolMetadata(
@@ -56,6 +60,7 @@ public class OrderDetailsTool implements ToolDefinition {
         Map.of("userId", "< someUserId >"));
   }
 
+  /** Finds the latest sample order for a user ID and reports when no order exists. */
   @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
   public ToolResult getOrderDetails(String memoryId, String userId) {
     return generateDummyOrders().stream()

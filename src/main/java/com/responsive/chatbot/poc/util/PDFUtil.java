@@ -1,8 +1,7 @@
 package com.responsive.chatbot.poc.util;
 
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import opennlp.tools.sentdetect.SentenceDetectorME;
 import opennlp.tools.sentdetect.SentenceModel;
@@ -17,6 +16,7 @@ import org.springframework.stereotype.Service;
 public class PDFUtil {
   private static final Logger log = LoggerFactory.getLogger(PDFUtil.class);
 
+  /** Extracts text from every page of a classpath PDF in document order. */
   public static String extractText(String pdfFilePath) {
     ClassPathResource resource = new ClassPathResource(pdfFilePath);
     if (!resource.exists()) {
@@ -52,81 +52,12 @@ public class PDFUtil {
   public static List<String> sentences(String text) {
     try (var modelIn = new ClassPathResource("models/en-sent.bin").getInputStream()) {
       SentenceDetectorME detector = new SentenceDetectorME(new SentenceModel(modelIn));
-      return java.util.Arrays.stream(detector.sentDetect(text))
+      return Arrays.stream(detector.sentDetect(text))
           .map(sentence -> sentence.replaceAll("\\s+", " ").trim())
           .filter(sentence -> !sentence.isEmpty())
           .toList();
     } catch (IOException e) {
       throw new IllegalStateException("Failed to load sentence detection model", e);
     }
-  }
-
-  public static List<String> splitIntoChunks(List<String> sentences, int chunkSize, int overlap) {
-    List<String> chunks = new ArrayList<>();
-    int i = 0;
-    while (i < sentences.size()) {
-      StringBuilder chunk = new StringBuilder();
-      int end = Math.min(i + chunkSize, sentences.size());
-      for (int j = i; j < end; j++) {
-        chunk.append(sentences.get(j)).append(" ");
-      }
-      chunks.add(chunk.toString().trim());
-      i += (chunkSize - overlap);
-    }
-    return chunks;
-  }
-
-  public static List<String> splitIntoChunks(String text, int chunkSize, int overlap) {
-    try (FileInputStream modelIn =
-        new FileInputStream(new ClassPathResource("models/en-sent.bin").getFile())) {
-
-      SentenceModel model = new SentenceModel(modelIn);
-      SentenceDetectorME detector = new SentenceDetectorME(model);
-
-      String[] sentences = detector.sentDetect(text);
-
-      List<String> chunks = new ArrayList<>();
-      StringBuilder currentChunk = new StringBuilder();
-      List<String> buffer = new ArrayList<>();
-
-      for (String sentence : sentences) {
-        sentence = sentence.trim();
-        if (sentence.isEmpty()) continue;
-
-        buffer.add(sentence);
-        currentChunk.append(sentence).append(" ");
-
-        if (currentChunk.length() >= chunkSize) {
-          chunks.add(currentChunk.toString().trim());
-
-          // Start a new chunk with overlap from previous sentences
-          currentChunk = new StringBuilder();
-          int retained = Math.max(1, (int) (overlap / (double) chunkSize * buffer.size()));
-          buffer = buffer.subList(buffer.size() - retained, buffer.size());
-
-          for (String retainedSentence : buffer) {
-            currentChunk.append(retainedSentence).append(" ");
-          }
-        }
-      }
-
-      // Add final chunk if not empty
-      if (!currentChunk.isEmpty()) {
-        chunks.add(currentChunk.toString().trim());
-      }
-
-      return chunks;
-    } catch (IOException e) {
-      throw new RuntimeException("Failed to load sentence detection model: " + e.getMessage(), e);
-    }
-  }
-
-  /** Returns true if line is mostly ASCII (basic English letters and punctuation). */
-  private static boolean isEnglishLine(String line) {
-    // Keep lines that are at least 70% English characters
-    long total = line.length();
-    long asciiCount = line.chars().filter(c -> c <= 127 && Character.isLetterOrDigit(c)).count();
-
-    return total > 0 && ((double) asciiCount / total) >= 0.7;
   }
 }

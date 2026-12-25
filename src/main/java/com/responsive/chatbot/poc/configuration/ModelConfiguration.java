@@ -9,24 +9,29 @@ import java.util.Comparator;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.web.reactive.function.client.WebClient;
 
 @Configuration
 public class ModelConfiguration {
 
+  /** Creates a Spring AI chat client from the chat model selected by application configuration. */
   @Bean
   public ChatClient modelClient(ChatModel model) {
     return ChatClient.create(model);
   }
 
+  /**
+   * Creates the planner client, applies bounded response options and retries invalid planner
+   * actions.
+   */
   @Bean
-  public MyAgent agent(
-      ChatClient client,
-      ApplicationContext context,
-      org.springframework.core.env.Environment environment) {
+  public MyAgent agent(ChatClient client, ApplicationContext context, Environment environment) {
     return input -> {
       String prompt = input;
       ToolNameGuardRail guard = new ToolNameGuardRail();
@@ -37,14 +42,12 @@ public class ModelConfiguration {
                     .prompt()
                     .options(
                         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
-                            ? org.springframework.ai.ollama.api.OllamaChatOptions.builder()
+                            ? OllamaChatOptions.builder()
                                 .format("json")
                                 .numPredict(256)
                                 .numCtx(4096)
                                 .build()
-                            : org.springframework.ai.chat.prompt.ChatOptions.builder()
-                                .maxTokens(256)
-                                .build())
+                            : ChatOptions.builder().maxTokens(256).build())
                     .system(buildRouterPrompt(context))
                     .user(prompt)
                     .call()
@@ -60,6 +63,7 @@ public class ModelConfiguration {
     };
   }
 
+  /** Registers the six application tools with the executor used by the graph. */
   @Bean
   public SimpleToolExecutor toolExecutor(
       VectorStoreService vectorStoreService,
@@ -76,6 +80,7 @@ public class ModelConfiguration {
             new OrderDetailsTool()));
   }
 
+  /** Builds the planner system prompt from registered tool metadata and action instructions. */
   public String buildRouterPrompt(ApplicationContext context) {
     StringBuilder sb = new StringBuilder();
     sb.append(

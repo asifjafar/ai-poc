@@ -10,5 +10,6 @@ import lombok.Setter;
 @AllArgsConstructor
 @NoArgsConstructor
 public class UserQuery {
+  /** The question submitted to the chat endpoint. */
   public String query;
 }

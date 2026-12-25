@@ -43,11 +43,15 @@ public class DocumentUtil {
   private final QdrantClient qdrantClient;
   private final SemanticChunker chunker;
 
+  /** Initializes document ingestion with Qdrant and the semantic chunker. */
   public DocumentUtil(QdrantClient qdrantClient, SemanticChunker chunker) {
     this.qdrantClient = qdrantClient;
     this.chunker = chunker;
   }
 
+  /**
+   * Indexes bundled documents into their Qdrant collections when those collections need population.
+   */
   @PostConstruct
   public void uploadFileToStore() throws IOException, ExecutionException, InterruptedException {
     if (!collectionPopulated(CLAUSE_COLLECTION)) {

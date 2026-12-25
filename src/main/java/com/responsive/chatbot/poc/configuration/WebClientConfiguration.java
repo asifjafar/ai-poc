@@ -7,6 +7,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 @Configuration
 public class WebClientConfiguration {
 
+  /** Creates the HTTP client for the external quote service. */
   @Bean
   public WebClient webClient() {
     return WebClient.builder().baseUrl("https://zenquotes.io").build();

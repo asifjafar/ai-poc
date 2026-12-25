@@ -16,6 +16,10 @@ public class SessionMemoryManager implements ChatMemoryProvider {
   private final ChatMemoryStore memoryStore = new InMemoryChatMemoryStore();
   private final Map<String, ChatMemory> cache = new ConcurrentHashMap<>();
 
+  /**
+   * Returns the conversation memory associated with the supplied session identifier, creating it if
+   * needed.
+   */
   @Override
   public ChatMemory get(Object memoryId) {
     return cache.computeIfAbsent(
