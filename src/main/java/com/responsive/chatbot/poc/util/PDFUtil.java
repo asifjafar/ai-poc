@@ -48,35 +48,16 @@ public class PDFUtil {
     }
   }
 
-  /** Splits a long block of text into clean sentences using OpenNLP. */
-  public static List<String> splitIntoParagraphs(String text, int minSentences, int maxSentences) {
-    try (FileInputStream modelIn =
-        new FileInputStream(new ClassPathResource("models/en-sent.bin").getFile())) {
-      SentenceModel model = new SentenceModel(modelIn);
-      SentenceDetectorME detector = new SentenceDetectorME(model);
-      String[] sentences = detector.sentDetect(text);
-
-      List<String> chunks = new ArrayList<>();
-      StringBuilder currentChunk = new StringBuilder();
-      int count = 0;
-
-      for (String sentence : sentences) {
-        currentChunk.append(sentence.trim()).append(" ");
-        count++;
-
-        if (count >= minSentences && (count >= maxSentences || Math.random() > 0.5)) {
-          chunks.add(currentChunk.toString().trim());
-          currentChunk.setLength(0);
-          count = 0;
-        }
-      }
-
-      if (!currentChunk.isEmpty()) {
-        chunks.add(currentChunk.toString().trim());
-      }
-      return chunks;
+  /** Detects sentence boundaries for semantic chunking. */
+  public static List<String> sentences(String text) {
+    try (var modelIn = new ClassPathResource("models/en-sent.bin").getInputStream()) {
+      SentenceDetectorME detector = new SentenceDetectorME(new SentenceModel(modelIn));
+      return java.util.Arrays.stream(detector.sentDetect(text))
+          .map(sentence -> sentence.replaceAll("\\s+", " ").trim())
+          .filter(sentence -> !sentence.isEmpty())
+          .toList();
     } catch (IOException e) {
-      throw new RuntimeException("Failed to load sentence detection model: " + e.getMessage(), e);
+      throw new IllegalStateException("Failed to load sentence detection model", e);
     }
   }
 
