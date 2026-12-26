@@ -24,6 +24,9 @@ public final class RagOutput {
   /** Synthetic document-like passage used only as a dense retrieval input. */
   public record HypotheticalDocument(@JsonProperty(required = true) String document) {}
 
+  /** Whether two standalone document queries request the same information. */
+  public record CacheEquivalence(@JsonProperty(required = true) Boolean equivalent) {}
+
   /** Ranked passage IDs in descending order of relevance. */
   public record Ranking(@JsonProperty(required = true) List<Integer> ranking) {}
 
