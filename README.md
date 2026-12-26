@@ -291,6 +291,18 @@ Application-specific metric families:
 
 Spring AI also exposes native `gen_ai.client.operation`, `gen_ai.client.token.usage` (when the provider reports token usage), and `spring.ai.chat.client` metrics. Actuator provides HTTP, JVM and process metrics. Application metrics use bounded stage and outcome labels; prompts, tool arguments, responses, workflow IDs and conversation IDs are excluded from metric labels. Content observation logging is disabled by default. No external tracing exporter or Prometheus server is required for local inspection.
 
+### LLM and tool content logging
+
+Activate the `ai-debug` profile for local debugging. It works with either provider.
+
+```bash
+SPRING_PROFILES_ACTIVE=ai-debug sh ./mvnw spring-boot:run
+# Azure OpenAI chat with the same debug logging
+SPRING_PROFILES_ACTIVE=azure,ai-debug sh ./mvnw spring-boot:run
+```
+
+The shared ChatClient advisor logs every synchronous model request's system, user and conversation messages and its returned completions, finish reasons and any model tool calls. Each request/response pair has an interaction ID. The tool executor logs the proposed arguments, actual invocation arguments and structured result under a separate tool interaction ID. These logs are opt-in at DEBUG level and may contain private conversation or document content. Credentials and provider request headers are excluded, and content is not added to metric tags.
+
 ## Prototype boundaries
 
 - **Session isolation.** Graph state lasts one invocation. Completed turns share a persistent [20-message Spring AI memory window](src/main/java/com/responsive/chatbot/poc/configuration/ModelConfiguration.java). Requests without a conversation ID create an isolated conversation. The local API relies on UUID capabilities; authenticated multi-user access is future work.

@@ -8,6 +8,7 @@ import com.responsive.chatbot.poc.observability.PocMetrics;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ToolContext;
@@ -41,14 +42,25 @@ public class SimpleToolExecutor {
   /** Invokes a tool with application-controlled conversation identity and context. */
   public ToolResult execute(ToolCall call, String memoryId, List<ConversationMessage> history) {
     String stage = callbacks.containsKey(call.name()) ? call.name() : "unknown";
-    return metrics.measure(
-        "app.ai.tool.execution",
-        stage,
-        () -> invoke(call, memoryId, history),
-        result -> result.status().name());
+    String interactionId = log.isDebugEnabled() ? UUID.randomUUID().toString() : null;
+    if (interactionId != null) {
+      log.debug(
+          "Tool request id={} name={} arguments={}", interactionId, stage, json(call.arguments()));
+    }
+    ToolResult result =
+        metrics.measure(
+            "app.ai.tool.execution",
+            stage,
+            () -> invoke(call, memoryId, history, interactionId),
+            outcome -> outcome.status().name());
+    if (interactionId != null) {
+      log.debug("Tool response id={} name={} result={}", interactionId, stage, json(result));
+    }
+    return result;
   }
 
-  private ToolResult invoke(ToolCall call, String memoryId, List<ConversationMessage> history) {
+  private ToolResult invoke(
+      ToolCall call, String memoryId, List<ConversationMessage> history, String interactionId) {
     ToolCallback callback = callbacks.get(call.name());
     if (callback == null) {
       return ToolResult.unknownTool(call.name());
@@ -66,6 +78,10 @@ public class SimpleToolExecutor {
     }
     try {
       String arguments = MAPPER.writeValueAsString(quote ? Map.of() : Map.of(key, argument));
+      if (interactionId != null) {
+        log.debug(
+            "Tool invocation id={} name={} arguments={}", interactionId, call.name(), arguments);
+      }
       String result =
           callback.call(
               arguments,
@@ -74,6 +90,14 @@ public class SimpleToolExecutor {
     } catch (Exception e) {
       log.warn("Tool execution failed for {}", call.name(), e);
       return ToolResult.failed("Error executing tool '" + call.name() + "'.");
+    }
+  }
+
+  private static String json(Object value) {
+    try {
+      return MAPPER.writeValueAsString(value);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      return "<unable to serialize log content>";
     }
   }
 }
