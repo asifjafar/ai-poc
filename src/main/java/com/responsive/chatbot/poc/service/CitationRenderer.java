@@ -1,6 +1,7 @@
 package com.responsive.chatbot.poc.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.responsive.chatbot.poc.model.CitedClaim;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -12,12 +13,11 @@ import java.util.Map;
 final class CitationRenderer {
   private CitationRenderer() {}
 
-  static String render(JsonNode claims, List<RetrievedChunk> evidence) {
-    if (!claims.isArray() || claims.isEmpty()) {
-      throw new IllegalArgumentException("Expected supported claims");
+  static List<CitedClaim> parse(JsonNode claims, int evidenceCount) {
+    if (!claims.isArray()) {
+      throw new IllegalArgumentException("Expected an array of claims");
     }
-    Map<Integer, Integer> citations = new LinkedHashMap<>();
-    List<String> statements = new ArrayList<>();
+    List<CitedClaim> draft = new ArrayList<>();
     for (JsonNode claim : claims) {
       JsonNode text = claim.path("text");
       JsonNode sources = claim.path("sources");
@@ -28,18 +28,34 @@ final class CitationRenderer {
           || text.asText().matches("(?s).*\\[\\s*\\d+(?:[\\s,;\\-–]+\\d+)*\\s*\\].*")) {
         throw new IllegalArgumentException("Invalid cited claim");
       }
-      var markers = new LinkedHashSet<String>();
+      var references = new LinkedHashSet<Integer>();
       for (JsonNode source : sources) {
         if (!source.isIntegralNumber()
             || !source.canConvertToInt()
             || source.intValue() < 1
-            || source.intValue() > evidence.size()) {
+            || source.intValue() > evidenceCount) {
           throw new IllegalArgumentException("Citation references an unknown evidence ID");
         }
-        int number = citations.computeIfAbsent(source.intValue(), ignored -> citations.size() + 1);
+        references.add(source.intValue());
+      }
+      draft.add(new CitedClaim(text.asText().strip(), List.copyOf(references)));
+    }
+    return List.copyOf(draft);
+  }
+
+  static String render(List<CitedClaim> claims, List<RetrievedChunk> evidence) {
+    if (claims.isEmpty()) {
+      throw new IllegalArgumentException("Expected verified claims");
+    }
+    Map<Integer, Integer> citations = new LinkedHashMap<>();
+    List<String> statements = new ArrayList<>();
+    for (CitedClaim claim : claims) {
+      var markers = new LinkedHashSet<String>();
+      for (int source : claim.sources()) {
+        int number = citations.computeIfAbsent(source, ignored -> citations.size() + 1);
         markers.add("[" + number + "]");
       }
-      statements.add(text.asText().strip() + " " + String.join(" ", markers));
+      statements.add(claim.text() + " " + String.join(" ", markers));
     }
     List<String> references = new ArrayList<>();
     citations.forEach(

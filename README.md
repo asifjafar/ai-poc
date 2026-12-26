@@ -201,7 +201,7 @@ The retrieval settings and model ranking are initial heuristics. Their impact on
 
 #### Adaptive Agentic RAG workflow
 
-Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, retrieval strategy, focused queries, retrieval round budget, attempted queries, selected evidence and final result. The main tool graph controls which document tool to invoke.
+Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, retrieval strategy, focused queries, retrieval round budget, attempted queries, selected evidence, draft claims, verification feedback and final result. The main tool graph controls which document tool to invoke.
 
 ```mermaid
 flowchart TD
@@ -212,13 +212,21 @@ flowchart TD
     B --> C[Evaluate evidence against original question]
     H --> C
     M --> C
-    C -->|Sufficient evidence| D[Generate cited answer]
+    C -->|Sufficient evidence| D[Generate draft claims]
     C -->|Dense insufficient, budget remains| H
     C -->|Hybrid or multi-query insufficient, budget remains| E[Rewrite search query]
     C -->|Budget exhausted| F([END - insufficient evidence])
     E -->|New query| H
     E -->|Repeated query| F
-    D --> G([END - answer])
+    D -->|Valid references| V[Verify grounding and completeness]
+    D -->|Invalid or empty draft| R{Recovery budget}
+    V -->|All claims supported and complete| G([END - verified answer])
+    V -->|Unsupported, contradicted, or incomplete| R
+    V -->|Invalid review or provider failure| X([END - failure])
+    R -->|Regeneration available| D
+    R -->|Dense, retrieval budget remains| H
+    R -->|Hybrid or multi-query, retrieval budget remains| E
+    R -->|Budget exhausted| F
 ```
 
 | Strategy | Intended use | Retrieval |
@@ -231,9 +239,25 @@ The selected Spring AI chat model classifies each document question once. A malf
 
 All three paths evaluate evidence against the original question. Insufficient dense results escalate to hybrid retrieval using the same question. Insufficient hybrid or multi-query results trigger a focused rewrite when the retrieval budget permits, retaining previously selected evidence. Rewrites always use hybrid retrieval and cannot repeat an already attempted query.
 
-Each document tool call permits at most three retrieval rounds, two rewrites and five query executions (three in the initial multi-query round and up to two subsequent hybrid queries). The evaluator sees up to 12 unique passages and can select up to eight. Generation uses the selected evidence and validates source references. If the evidence stays insufficient, the workflow returns a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure. Local Mistral and Azure OpenAI use the same workflow. Classification and relevance decisions are model-dependent, and grounding is not independently verified.
+Each document tool call permits at most three retrieval rounds, two rewrites and five query executions (three in the initial multi-query round and up to two subsequent hybrid queries). The evaluator sees up to 12 unique passages and can select up to eight. Generation and grounding verification use the selected evidence. If the evidence stays insufficient, the workflow returns a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure. Local Mistral and Azure OpenAI use the same workflow.
 
 For example, a compound question about sick leave entitlement and maternity leave can begin with multi-query retrieval to gather evidence for both parts. A question about a particular section of the General Clauses Act can begin with hybrid retrieval to preserve exact terminology.
+
+#### Self-RAG and hallucination detection
+
+After relevance evaluation, answer generation produces a typed draft of [CitedClaim](src/main/java/com/responsive/chatbot/poc/model/CitedClaim.java) records. Java validates the cited evidence IDs before any draft is eligible for verification. A separate LangGraph4j `verify` node asks the selected chat model to review each claim against its own cited passages and assess whether the supported claims together answer the entire original question.
+
+| Verdict | Meaning | Workflow action |
+| --- | --- | --- |
+| `SUPPORTED` | Cited passages establish the complete claim | Accept only if every claim is supported and the answer is complete |
+| `UNSUPPORTED` | Evidence does not establish the claim in full | Regenerate with grounding feedback or retrieve additional evidence |
+| `CONTRADICTED` | Claim conflicts with the evidence | Regenerate with grounding feedback or retrieve additional evidence |
+
+The reviewer must return exactly one valid verdict per draft claim ID and a boolean completeness judgment. Missing, duplicate or unknown IDs, invalid verdicts, malformed reviewer output or a reviewer error fail closed. The original draft is returned with sources only after verification succeeds. The reviewer does not rewrite answer text itself.
+
+An invalid, empty, ungrounded or incomplete draft can be regenerated once against the current evidence. If it still cannot be verified, the workflow uses the remaining adaptive retrieval budget (dense-to-hybrid escalation or a feedback-directed hybrid query rewrite). Each document tool invocation permits a maximum of three retrieval rounds and two generation attempts per round, for at most six generation attempts and six verification calls. If recovery is exhausted, return an explicit missing-evidence result instead of an unverified draft.
+
+Grounding verification is a separate model call using the same configured provider. It reduces the risk of hallucinations such as an incorrect leave entitlement, invented section number, or omitted policy exception, while adding inference latency. Verdicts are model judgments and can be wrong; the workflow does not establish factual correctness beyond the retrieved evidence.
 
 #### Structured retrieval and source citations
 
@@ -241,7 +265,7 @@ PDF ingestion extracts each physical page separately before semantic chunking. E
 
 [RetrievedChunk](src/main/java/com/responsive/chatbot/poc/model/RetrievedChunk.java) carries that provenance together with a collection-scoped passage ID and available dense, BM25 and reciprocal rank fusion scores. Missing branch scores are null. Fusion, reranking and the relevance loop preserve the original passage identity, even if passages on different pages have identical text.
 
-The answer model returns structured claims with supporting evidence IDs. [CitationRenderer](src/main/java/com/responsive/chatbot/poc/service/CitationRenderer.java) validates that each claim references at least one selected passage and that all references exist. Java assigns citation numbers and renders the source list from stored metadata. For example, a supported statement may appear as “The definition includes the specified term. [1]” followed by “[1] document.pdf, PDF page 3, chunk 12”. The API continues to return text. Citation numbering is local to each document tool response. The checks verify references and provenance; they do not prove that a passage supports every generated claim.
+The answer model returns structured claims with supporting evidence IDs. [CitationRenderer](src/main/java/com/responsive/chatbot/poc/service/CitationRenderer.java) validates that each claim references at least one selected passage and that all references exist. After grounding verification passes, Java assigns citation numbers and renders the source list from stored metadata. For example, a supported statement may appear as “The definition includes the specified term. [1]” followed by “[1] document.pdf, PDF page 3, chunk 12”. The API continues to return text. Citation numbering is local to each document tool response. The citation integrity checks preserve provenance, and the separate grounding review assesses whether each statement is supported.
 
 **Collection migration.** Startup indexes new `legal_clauses_semantic_v2` and `leave_policy_semantic_v2` collections with source metadata. The older v1 collections remain available. First startup after upgrading requires local embeddings and Qdrant to rebuild chunks. Both document tools automatically use the v2 collections.
 
@@ -300,6 +324,9 @@ Application-specific metric families:
 | `app.ai.rag.execution` and `app.ai.rag.stage` | Agentic RAG workflow and node durations |
 | `app.ai.rag.attempts` and `app.ai.rag.evaluation` | Retrieval/rewrite counts and evidence sufficiency |
 | `app.ai.rag.strategy.selected`, `app.ai.rag.strategy.executions`, `app.ai.rag.strategy.fallbacks` | Classified routes, executed strategies and fallback outcomes |
+| `app.ai.rag.generation` | Draft attempts and invalid or empty drafts |
+| `app.ai.rag.grounding`, `app.ai.rag.grounding.claims` | Verification outcomes and individual claim verdicts |
+| `app.ai.rag.grounding.recovery` | Regeneration, retrieval and abstention outcomes |
 
 Spring AI also exposes native `gen_ai.client.operation`, `gen_ai.client.token.usage` (when the provider reports token usage), and `spring.ai.chat.client` metrics. Actuator provides HTTP, JVM and process metrics. Application metrics use bounded stage and outcome labels; prompts, tool arguments, responses, workflow IDs and conversation IDs are excluded from metric labels. Content observation logging is disabled by default. No external tracing exporter or Prometheus server is required for local inspection.
 
