@@ -4,11 +4,14 @@ import static org.bsc.langgraph4j.StateGraph.END;
 import static org.bsc.langgraph4j.StateGraph.START;
 import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
 
+import com.responsive.chatbot.poc.model.AgentDomain;
 import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.node.ApprovalNode;
 import com.responsive.chatbot.poc.node.LlmAgentNode;
+import com.responsive.chatbot.poc.node.SpecialistAgentNode;
 import com.responsive.chatbot.poc.node.ToolsNode;
 import com.responsive.chatbot.poc.tools.SimpleToolExecutor;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -23,13 +26,18 @@ import org.springframework.stereotype.Service;
 public class GraphExecutorService {
   private static final Logger log = LoggerFactory.getLogger(GraphExecutorService.class);
   private final MyAgent chatAgent;
+  private final SpecialistAgent specialistAgent;
   private final SimpleToolExecutor toolExecutor;
   private final ConversationMemory memory;
 
   /** Initializes the service with the planner and registered tool executor. */
   public GraphExecutorService(
-      MyAgent chatAgent, SimpleToolExecutor toolExecutor, ConversationMemory memory) {
+      MyAgent chatAgent,
+      SpecialistAgent specialistAgent,
+      SimpleToolExecutor toolExecutor,
+      ConversationMemory memory) {
     this.chatAgent = chatAgent;
+    this.specialistAgent = specialistAgent;
     this.toolExecutor = toolExecutor;
     this.memory = memory;
   }
@@ -68,25 +76,35 @@ public class GraphExecutorService {
         new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
             .addNode("router_agent", node_async(new LlmAgentNode(chatAgent)))
             .addNode("tools_node", node_async(new ToolsNode(toolExecutor)))
-            .addEdge(START, "router_agent")
-            .addConditionalEdges(
-                "router_agent",
-                (state, ctx) ->
-                    CompletableFuture.completedFuture(new Command(state.status().name())),
-                Map.of("EXECUTE", executionNode, "COMPLETE", END, "FAILED", END))
-            .addConditionalEdges(
-                "tools_node",
-                (state, ctx) ->
-                    CompletableFuture.completedFuture(new Command(state.status().name())),
-                Map.of(
-                    "ROUTE",
-                    "router_agent",
-                    "EXECUTE",
-                    executionNode,
-                    "COMPLETE",
-                    END,
-                    "FAILED",
-                    END));
+            .addEdge(START, "router_agent");
+
+    Map<String, String> routes =
+        new HashMap<>(
+            Map.of(
+                "EXECUTE", executionNode, "COMPLETE", END, "FAILED", END, "ROUTE", "router_agent"));
+    for (AgentDomain domain : AgentDomain.values()) {
+      var specialist =
+          new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
+              .addNode("plan_tool", node_async(new SpecialistAgentNode(domain, specialistAgent)))
+              .addEdge(START, "plan_tool")
+              .addEdge("plan_tool", END);
+      graph
+          .addNode(domain.nodeName(), specialist)
+          .addConditionalEdges(
+              domain.nodeName(),
+              (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
+              Map.of("EXECUTE", executionNode, "FAILED", END));
+      routes.put(domain.nodeName(), domain.nodeName());
+    }
+    graph
+        .addConditionalEdges(
+            "router_agent",
+            (state, ctx) -> CompletableFuture.completedFuture(new Command(route(state))),
+            routes)
+        .addConditionalEdges(
+            "tools_node",
+            (state, ctx) -> CompletableFuture.completedFuture(new Command(route(state))),
+            routes);
     if (requireApproval) {
       graph
           .addNode("approval", node_async(new ApprovalNode()))
@@ -96,5 +114,16 @@ public class GraphExecutorService {
               Map.of("EXECUTE", "tools_node", "REJECTED", END));
     }
     return graph;
+  }
+
+  private String route(SimpleState state) {
+    if (state.status() == SimpleState.Status.EXECUTE) {
+      for (AgentDomain domain : AgentDomain.values()) {
+        if (domain.tools().contains(state.pendingTool().name())) {
+          return domain.nodeName();
+        }
+      }
+    }
+    return state.status().name();
   }
 }
