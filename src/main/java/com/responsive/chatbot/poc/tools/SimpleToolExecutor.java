@@ -1,6 +1,7 @@
 package com.responsive.chatbot.poc.tools;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.responsive.chatbot.poc.model.ConversationMessage;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.model.ToolResult;
 import java.util.LinkedHashMap;
@@ -31,6 +32,11 @@ public class SimpleToolExecutor {
 
   /** Invokes a registered Spring AI tool with the graph-owned session context. */
   public ToolResult execute(ToolCall call, String memoryId) {
+    return execute(call, memoryId, List.of());
+  }
+
+  /** Invokes a tool with application-controlled conversation identity and context. */
+  public ToolResult execute(ToolCall call, String memoryId, List<ConversationMessage> history) {
     ToolCallback callback = callbacks.get(call.name());
     if (callback == null) {
       return ToolResult.unknownTool(call.name());
@@ -48,7 +54,10 @@ public class SimpleToolExecutor {
     }
     try {
       String arguments = MAPPER.writeValueAsString(quote ? Map.of() : Map.of(key, argument));
-      String result = callback.call(arguments, new ToolContext(Map.of("memoryId", memoryId)));
+      String result =
+          callback.call(
+              arguments,
+              new ToolContext(Map.of("memoryId", memoryId, "conversationHistory", history)));
       return MAPPER.readValue(result, ToolResult.class);
     } catch (Exception e) {
       log.warn("Tool execution failed for {}", call.name(), e);

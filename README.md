@@ -48,7 +48,8 @@ flowchart TD
 | Channel | Type | Merge behavior |
 | --- | --- | --- |
 | `query` | String | Original user question |
-| `memoryId` | String | The session identifier from the application |
+| `memoryId` | String | Conversation UUID from the application |
+| `conversationHistory` | List of conversation messages | Snapshot of recent exchanges captured at the start of the turn |
 | `pendingTool` | [ToolCall](src/main/java/com/responsive/chatbot/poc/model/ToolCall.java) | Replace with the next validated tool request; remove after execution |
 | `toolHistory` | List of ToolExecution records | Append one numbered call/result record per invocation |
 | `status` | ROUTE, EXECUTE, COMPLETE, FAILED | Replace with the next workflow state |
@@ -63,6 +64,23 @@ A `ToolCall` contains the tool name and immutable string arguments. A [ToolResul
 
 For example, “What did Alice and Bob order?” can take four tool calls: resolve Alice, fetch her order, resolve Bob, fetch his order. Other combinations use the same loop. Each successful path adds one final planning call. The executor still handles an unknown tool by attempting general chat with the original question. A duplicate tool request gets one correction turn before the graph fails. Invalid result selections and requests for a fifth execution terminate with a controlled failure.
 
+## Conversations and session isolation
+
+The plain-text `POST /api/v1/chat` response includes an `X-Conversation-Id` header. Omit that header to start a new conversation. Send the returned UUID on following requests to maintain context. For example:
+
+```bash
+curl -i -H 'Content-Type: application/json' \
+  -d '{"query":"My name is Alice"}' http://localhost:8080/api/v1/chat
+curl -H 'Content-Type: application/json' -H 'X-Conversation-Id: <returned UUID>' \
+  -d '{"query":"What is my name?"}' http://localhost:8080/api/v1/chat
+```
+
+Spring AI's conversation memory retains the last 20 messages in an atomic JSON file per conversation under `app.memory.directory` (default `./conversations`, excluded from Git). Each graph turn snapshots recent complete exchanges, limited to 4,000 characters and 1,000 characters per message, for both the planner and chat tool. Only completed questions and final answers are appended, including specialized tool workflows. Failed and rejected turns are excluded.
+
+The checkpointed workflow API accepts the same optional conversation header at creation and returns the conversation UUID in its response. Subsequent workflow inspection and decisions require the matching header. A different conversation receives HTTP 404. Existing checkpoints created before this change use their workflow UUID as the conversation UUID. A paused workflow retains its original conversation snapshot even if another turn completes before approval.
+
+This local prototype treats UUIDs as capability identifiers. Keep them private. The memory repository and workflow locks are intended for a single application instance. Workflow checkpoints and conversation files are separate stores, so an application failure between saving the terminal checkpoint and the conversation turn can leave the final exchange absent from conversation memory.
+
 ## Checkpointed workflows and human approval
 
 The normal `POST /api/v1/chat` endpoint remains available. Use the workflow API to review each tool invocation before it runs.
@@ -74,7 +92,7 @@ The normal `POST /api/v1/chat` endpoint remains available. Use the workflow API 
 | `POST /api/v1/workflows/{workflowId}/decision` with `{"checkpointId":"<latest ID>","approved":true}` | Approves the pending tool and resumes the graph |
 | Same decision endpoint with `"approved":false` | Rejects the pending tool and ends the workflow |
 
-Each response contains the workflow ID, checkpoint ID, status, pending tool and its arguments (when awaiting approval), response text (when terminal), and completed tool count. The graph pauses before the approval node. A decision applies only to the checkpoint returned to the reviewer. Stale or duplicate decisions return HTTP 409, and unknown workflow IDs return HTTP 404. After approving a user lookup, the next order lookup requires a separate approval.
+Each response contains the workflow ID, conversation ID, checkpoint ID, status, pending tool and its arguments (when awaiting approval), response text (when terminal), and completed tool count. The graph pauses before the approval node. A decision applies only to the checkpoint returned to the reviewer. Stale or duplicate decisions return HTTP 409, and unknown workflow IDs return HTTP 404. After approving a user lookup, the next order lookup requires a separate approval.
 
 LangGraph4j's filesystem saver stores checkpoints under the configurable `app.workflow.checkpoint-dir` directory (default `./checkpoints`, ignored by Git). Keep that directory across application restarts to resume pending approvals. Use a private directory because it contains questions, tool arguments and results. This local prototype uses random workflow UUIDs and process-local locks. It is intended for a single application instance and local access. An interruption during active execution is reported as interrupted; the API only resumes explicit approval pauses, avoiding automatic replay of potentially completed tool calls.
 
@@ -230,7 +248,7 @@ To follow the two calls, look for `user_tool` and then `order_tool` in the appli
 
 ## Prototype boundaries
 
-- **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message Spring AI memory window](src/main/java/com/responsive/chatbot/poc/configuration/ModelConfiguration.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
+- **Session isolation.** Graph state lasts one invocation. Completed turns share a persistent [20-message Spring AI memory window](src/main/java/com/responsive/chatbot/poc/configuration/ModelConfiguration.java). Requests without a conversation ID create an isolated conversation. The local API relies on UUID capabilities; authenticated multi-user access is future work.
 - **Routing.** Mistral chooses each next action within a four-tool budget. Planning quality depends on model output and the available history preview. Tool argument validation currently checks the required string parameter for each tool.
 - **Test coverage.** The [Spring Boot test](src/test/java/com/responsive/chatbot/poc/PocApplicationTests.java) checks context startup. Automated tests for routing, fallback and retrieval are still open work.
 

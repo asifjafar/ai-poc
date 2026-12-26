@@ -34,3 +34,6 @@ build/
 
 # Local workflow checkpoints
 /checkpoints/
+
+# Local conversation memory
+/conversations/
