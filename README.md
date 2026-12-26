@@ -259,6 +259,24 @@ An invalid, empty, ungrounded or incomplete draft can be regenerated once agains
 
 Grounding verification is a separate model call using the same configured provider. It reduces the risk of hallucinations such as an incorrect leave entitlement, invented section number, or omitted policy exception, while adding inference latency. Verdicts are model judgments and can be wrong; the workflow does not establish factual correctness beyond the retrieved evidence.
 
+#### Structured LLM outputs with Spring AI
+
+All model-driven graph decisions now use the shared [StructuredModelClient](src/main/java/com/responsive/chatbot/poc/service/StructuredModelClient.java). Spring AI's `ChatClient.call().entity(new BeanOutputConverter<>(type, mapper))` generates JSON Schema instructions from Java records and converts each completion directly to the corresponding response type. The same client retains the existing Ollama and Azure OpenAI JSON object modes, response budgets and opt-in prompt logging.
+
+| Model call | Response type |
+| --- | --- |
+| Supervisor and specialist planning | `PlannerAction` |
+| Adaptive strategy selection | `RagOutput.StrategySelection` |
+| Passage reranking | `RagOutput.Ranking` |
+| Relevance evaluation | `RagOutput.RelevanceGrade` |
+| Query rewriting | `RagOutput.QueryRewrite` |
+| Answer generation | `RagOutput.AnswerDraft` with `CitedClaim` records |
+| Grounding review | `RagOutput.GroundingReview` with `ClaimVerdict` records |
+
+The shared converter uses strict Jackson deserialization to reject invalid types, unknown fields, duplicate JSON keys and trailing tokens. Java continues to validate allowed tools and specialist boundaries, required tool arguments, tool history, passage and claim IDs, unique rankings, query budgets and citation references after conversion. Conversion failures follow the existing bounded planner retries, hybrid and reranking fallbacks, draft recovery and fail-closed verification paths. The free-text general chat tool continues to use the standard ChatClient content response.
+
+Spring AI's converter provides schema-guided conversion, which remains dependent on the model producing valid responses. It does not require a provider-specific native JSON Schema mode. See the [Spring AI structured output converter documentation](https://docs.spring.io/spring-ai/reference/1.1/api/chatclient.html).
+
 #### Structured retrieval and source citations
 
 PDF ingestion extracts each physical page separately before semantic chunking. Every Qdrant passage stores its source filename, one-based chunk index, cluster ID and physical PDF page number when available. Plain-text policy passages use their filename and chunk index. Pages are PDF viewer positions, which can differ from printed page labels.
@@ -364,7 +382,7 @@ export AZURE_OPENAI_DEPLOYMENT='your-chat-deployment-name'
 SPRING_PROFILES_ACTIVE=azure sh ./mvnw spring-boot:run
 ```
 
-Use the resource endpoint and deployment name shown in Foundry for an Azure OpenAI chat deployment. Choose a deployment that supports JSON mode and the configured temperature and token limits. Planning, specialist agents, reranking, relevance grading, rewriting and answer generation will use that deployment. JSON-producing calls use Azure's JSON object response format. Normal chat remains free-text.
+Use the resource endpoint and deployment name shown in Foundry for an Azure OpenAI chat deployment. Choose a deployment that supports JSON mode and the configured temperature and token limits. Planning, specialist agents, reranking, relevance grading, rewriting and answer generation will use that deployment. Structured calls use Spring AI entity conversion together with Azure's JSON object response format. Normal chat remains free-text.
 
 Embeddings continue through local nomic-embed-text so existing collections remain compatible. To eliminate the local Ollama dependency entirely, configure a separate Azure embedding deployment, switch the embedding provider, and rebuild the vector collections under new names. Vectors from different embedding models must not be mixed even if their dimensions match.
 

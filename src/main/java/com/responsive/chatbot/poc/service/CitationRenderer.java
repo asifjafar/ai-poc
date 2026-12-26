@@ -1,6 +1,5 @@
 package com.responsive.chatbot.poc.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.responsive.chatbot.poc.model.CitedClaim;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
 import java.util.ArrayList;
@@ -13,32 +12,28 @@ import java.util.Map;
 final class CitationRenderer {
   private CitationRenderer() {}
 
-  static List<CitedClaim> parse(JsonNode claims, int evidenceCount) {
-    if (!claims.isArray()) {
+  static List<CitedClaim> validate(List<CitedClaim> claims, int evidenceCount) {
+    if (claims == null) {
       throw new IllegalArgumentException("Expected an array of claims");
     }
     List<CitedClaim> draft = new ArrayList<>();
-    for (JsonNode claim : claims) {
-      JsonNode text = claim.path("text");
-      JsonNode sources = claim.path("sources");
-      if (!text.isTextual()
-          || text.asText().isBlank()
-          || !sources.isArray()
-          || sources.isEmpty()
-          || text.asText().matches("(?s).*\\[\\s*\\d+(?:[\\s,;\\-–]+\\d+)*\\s*\\].*")) {
+    for (CitedClaim claim : claims) {
+      if (claim == null
+          || claim.text() == null
+          || claim.text().isBlank()
+          || claim.sources() == null
+          || claim.sources().isEmpty()
+          || claim.text().matches("(?s).*\\[\\s*\\d+(?:[\\s,;\\-–]+\\d+)*\\s*\\].*")) {
         throw new IllegalArgumentException("Invalid cited claim");
       }
       var references = new LinkedHashSet<Integer>();
-      for (JsonNode source : sources) {
-        if (!source.isIntegralNumber()
-            || !source.canConvertToInt()
-            || source.intValue() < 1
-            || source.intValue() > evidenceCount) {
+      for (Integer source : claim.sources()) {
+        if (source == null || source < 1 || source > evidenceCount) {
           throw new IllegalArgumentException("Citation references an unknown evidence ID");
         }
-        references.add(source.intValue());
+        references.add(source);
       }
-      draft.add(new CitedClaim(text.asText().strip(), List.copyOf(references)));
+      draft.add(new CitedClaim(claim.text().strip(), List.copyOf(references)));
     }
     return List.copyOf(draft);
   }
