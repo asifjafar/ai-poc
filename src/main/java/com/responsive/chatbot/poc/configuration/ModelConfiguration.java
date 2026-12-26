@@ -1,7 +1,7 @@
 package com.responsive.chatbot.poc.configuration;
 
+import com.responsive.chatbot.poc.service.AgenticRagService;
 import com.responsive.chatbot.poc.service.MyAgent;
-import com.responsive.chatbot.poc.service.VectorStoreService;
 import com.responsive.chatbot.poc.tools.*;
 import java.util.Comparator;
 import java.util.List;
@@ -71,14 +71,14 @@ public class ModelConfiguration {
 
   @Bean
   public SimpleToolExecutor toolExecutor(
-      VectorStoreService vectorStoreService,
+      AgenticRagService ragService,
       ChatClient languageModel,
       WebClient webClient,
       ChatMemory memory) {
     return new SimpleToolExecutor(
         List.of(
-            new LeavePolicyTool(vectorStoreService, languageModel),
-            new LegalDefinitionTool(vectorStoreService, languageModel),
+            new LeavePolicyTool(ragService),
+            new LegalDefinitionTool(ragService),
             new QuoteTool(webClient),
             new GeneralChatTool(languageModel, memory),
             new UserTool(),

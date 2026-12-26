@@ -99,7 +99,7 @@ flowchart TD
     M --> Q[Reciprocal rank fusion]
     P --> Q
     Q --> R[Mistral relevance reranking]
-    R --> N[Mistral answer]
+    R --> N[Agentic RAG relevance evaluation]
 ```
 
 [SemanticChunker](src/main/java/com/responsive/chatbot/poc/util/SemanticChunker.java) embeds adjacent sentences with `nomic-embed-text` and compares their cosine similarity. A similarity below 0.65 starts a new chunk. Each chunk is capped at six sentences and 1,800 characters. Very long individual sentences are split into bounded pieces. Sentence order is preserved, and chunk boundaries contain no random choices.
@@ -112,15 +112,40 @@ The finished chunks are embedded again so each vector represents its full passag
 
 1. **Candidate retrieval.** Dense search returns five global cosine matches and up to three additional matches from relevant non-noise clusters. Cluster matches must be within 0.15 of the best global cosine score. Independently, [Bm25Search](src/main/java/com/responsive/chatbot/poc/service/Bm25Search.java) ranks the collection by exact query terms, using term frequency, inverse document frequency and document-length normalization (k1 = 1.2, b = 0.75). It returns up to eight keyword matches. Case-insensitive Unicode word/number tokenization preserves exact terms such as section numbers and legal definitions.
 2. **Reciprocal rank fusion (RRF).** Merge the two ordered result lists by passage text. Each passage receives a score of the sum of 1 / (60 + rank) across the lists in which it appears. This combines the dense and lexical rankings without requiring cosine and BM25 scores to share a scale. Forward up to 12 unique candidates.
-3. **Listwise LLM reranking.** [PassageReranker](src/main/java/com/responsive/chatbot/poc/service/PassageReranker.java) sends the query and numbered candidate passages to the local Mistral model. The model ranks the passages by relevance and returns JSON containing their IDs. The application validates that each candidate ID occurs exactly once, then sends up to eight of the original passages to the answer-generation tool. Invalid rankings or failed inference fall back to RRF order.
+3. **Listwise LLM reranking.** [PassageReranker](src/main/java/com/responsive/chatbot/poc/service/PassageReranker.java) sends the query and numbered candidate passages to the local Mistral model. The model ranks the passages by relevance and returns JSON containing their IDs. The application validates that each candidate ID occurs exactly once, then sends up to eight of the original passages to the relevance evaluator. Invalid rankings or failed inference fall back to RRF order.
 
 For example, a query such as `What does section 3 say about an affidavit?` can benefit from both dense retrieval for related provisions and keyword matching for the exact term "affidavit" and section number. Fusion brings those results together and reranking prioritizes passages that address the full query.
 
-If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the RAG tool reports that it found no context. The reranker uses the selected Spring AI chat client with a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
+If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the agentic retrieval loop can try a rewritten query. The reranker uses the selected Spring AI chat client with a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
 
 The bundled document collections are small, so BM25 reads their text payloads using paginated Qdrant scroll requests and calculates corpus-wide document frequencies in Java. This keeps hybrid retrieval compatible with existing collections and avoids re-indexing. For large collections, a persistent inverted index or native sparse-vector search would remove the per-query corpus scan.
 
 The retrieval settings and model ranking are initial heuristics. Their impact on answer quality and latency needs evaluation on representative questions.
+
+#### Agentic RAG workflow
+
+Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, current search query, attempted queries, selected evidence and final result. The main tool graph still controls which document tool to invoke.
+
+```mermaid
+flowchart TD
+    A([START]) --> B[Hybrid retrieval and reranking]
+    B --> C[Evaluate evidence against original question]
+    C -->|Sufficient evidence| D[Generate grounded answer]
+    C -->|Insufficient, budget remains| E[Rewrite the search query]
+    C -->|Budget exhausted| F([END - insufficient evidence])
+    E -->|New query| B
+    E -->|Repeated query| F
+    D --> G([END - answer])
+```
+
+1. Retrieve passages using the existing hybrid retrieval pipeline.
+2. Ask the selected Spring AI chat model to return relevant passage IDs, whether those passages are sufficient to answer the original question, and a description of any information gap. Validate the IDs against the supplied passages.
+3. If evidence is partial or missing, rewrite the search query using the original question, earlier queries and the information gap. Retain previously selected evidence and retrieve additional passages from the same collection.
+4. Generate an answer using only the selected passages once the evaluator marks them sufficient. If three retrieval attempts are exhausted, or the rewritten query repeats an earlier query, return a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure.
+
+The evaluator sees up to 12 distinct candidate passages per round and may select up to eight. The loop performs at most three retrieval attempts and two rewrites per document tool call. The final answer always addresses the original question. Both local Mistral and Azure OpenAI use the same workflow. Evaluator judgments are model-dependent and do not independently verify the generated answer.
+
+For example, a question about both casual leave entitlement and carry-over rules may retrieve evidence about entitlement first. The evaluator can retain that passage, identify the missing carry-over rule, and ask a rewritten search query to fill the gap.
 
 **Collection storage.** The semantic ingestion pipeline uses `legal_clauses_semantic_v1` and `leave_policy_semantic_v1`. Startup populates these collections when missing or empty, and both tools query the corresponding names. Existing collections stay available. Existing semantic collections are reused by hybrid search; no new chunk embeddings are needed for this update.
 
