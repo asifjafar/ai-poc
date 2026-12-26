@@ -1,15 +1,13 @@
 package com.responsive.chatbot.poc.node;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.AgentDomain;
+import com.responsive.chatbot.poc.model.PlannerAction;
 import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.service.SpecialistAgent;
-import com.responsive.chatbot.poc.tools.OrderDetailsTool;
-import com.responsive.chatbot.poc.tools.QuoteTool;
-import com.responsive.chatbot.poc.tools.UserTool;
+import com.responsive.chatbot.poc.service.StructuredModelClient.InvalidOutputException;
+import com.responsive.chatbot.poc.tools.ToolNameGuardRail;
 import java.util.HashMap;
 import java.util.Map;
 import org.bsc.langgraph4j.action.NodeAction;
@@ -40,8 +38,8 @@ public class SpecialistAgentNode implements NodeAction<SimpleState> {
       for (int attempt = 0; attempt < 2; attempt++) {
         ToolCall call;
         try {
-          call = parse(MAPPER.readTree(agent.chat(domain, context).getText()));
-        } catch (JsonProcessingException e) {
+          call = parse(agent.chat(domain, context));
+        } catch (InvalidOutputException e) {
           context += "\nReturn valid JSON with a permitted tool name and arguments.";
           continue;
         }
@@ -65,28 +63,11 @@ public class SpecialistAgentNode implements NodeAction<SimpleState> {
         "The specialist could not select a valid tool.");
   }
 
-  private ToolCall parse(JsonNode response) {
-    if (response == null || !response.isObject()) {
+  private ToolCall parse(PlannerAction response) {
+    ToolNameGuardRail guard = new ToolNameGuardRail();
+    if (guard.validate(response).isPresent() || !domain.tools().contains(response.toolCall())) {
       return null;
     }
-    String name = response.path("tool_call").asText();
-    JsonNode arguments = response.path("arguments");
-    if (!domain.tools().contains(name) || !arguments.isObject()) {
-      return null;
-    }
-    String key =
-        switch (name) {
-          case UserTool.TOOL_NAME -> "username";
-          case OrderDetailsTool.TOOL_NAME -> "userId";
-          default -> "query";
-        };
-    if (QuoteTool.TOOL_NAME.equals(name)) {
-      return new ToolCall(name, Map.of());
-    }
-    JsonNode value = arguments.path(key);
-    if (!value.isTextual() || value.asText().isBlank()) {
-      return null;
-    }
-    return new ToolCall(name, Map.of(key, value.asText()));
+    return guard.toToolCall(response);
   }
 }

@@ -2,79 +2,72 @@ package com.responsive.chatbot.poc.tools;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.ALLOWED_TOOLS;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.responsive.chatbot.poc.model.PlannerAction;
+import com.responsive.chatbot.poc.model.ToolCall;
+import java.util.Map;
+import java.util.Optional;
 
+/** Validates structured planner actions against application-owned tool rules. */
 public class ToolNameGuardRail {
 
-  private static final ObjectMapper mapper = new ObjectMapper();
-
   /**
-   * Validates the planner action JSON and requests a correction for unsupported or malformed
-   * actions.
+   * Returns corrective feedback for missing arguments, unsupported tools or invalid finish actions.
    */
-  public java.util.Optional<String> validate(String content) {
-    try {
-      JsonNode root = mapper.readTree(content);
-
-      if ("finish".equals(root.path("tool_call").asText())) {
-        JsonNode steps = root.path("arguments").path("steps");
-        if (steps.isArray()
-            && !steps.isEmpty()
-            && java.util.stream.StreamSupport.stream(steps.spliterator(), false)
-                .allMatch(
-                    id -> id.isIntegralNumber() && id.canConvertToInt() && id.intValue() > 0)) {
-          return java.util.Optional.empty();
-        }
-        return invalid(
-            "Invalid finish action.",
-            "Call finish with an arguments object containing a steps array of completed step numbers.");
-      }
-      if (!root.has("tool_call")) {
-        return invalid(
-            "Missing required key 'tool_call'.",
-            """
-                                Please respond with a JSON object that includes a valid 'tool_call' from the available tools.
-
-                                If you are not sure which tool to use, default to calling 'general_chat_tool' with the original user query.
-                                """);
-      }
-
-      String tool = root.get("tool_call").asText();
-
-      if (!ALLOWED_TOOLS.contains(tool)) {
-        return invalid(
-            "Tool '" + tool + "' is not allowed.",
-            """
-
-                                If you are unsure, fallback to 'general_chat_tool'.
-
-                                IMPORTANT: Use the original user query inside the 'arguments' like this:
-                                {
-                                  "tool_call": "general_chat_tool",
-                                  "arguments": { "query": "<original user query>" }
-                                }
-
-                                DO NOT use this reprompt message as the value for 'query'.
-                                """);
-      }
-
-      if (!root.path("arguments").isObject()) {
-        return invalid(
-            "Missing or invalid arguments object.",
-            "Return a JSON object with tool_call and an arguments object containing string values.");
-      }
-
-      return java.util.Optional.empty();
-
-    } catch (Exception e) {
-      return invalid(
-          "Failed to parse response as JSON: " + e.getMessage(),
-          "Respond with a valid JSON object like { \"tool_call\": \"tool_name\", \"arguments\": { ... } }");
+  public Optional<String> validate(PlannerAction action) {
+    if (action == null || action.toolCall() == null || action.arguments() == null) {
+      return Optional.of("Return a tool_call and an arguments object.");
     }
+    var arguments = action.arguments();
+    if ("finish".equals(action.toolCall())) {
+      if (arguments.steps() == null
+          || arguments.steps().isEmpty()
+          || arguments.steps().stream().anyMatch(id -> id == null || id < 1)) {
+        return Optional.of("Call finish with a steps array of positive completed step numbers.");
+      }
+      return Optional.empty();
+    }
+    if (!ALLOWED_TOOLS.contains(action.toolCall())) {
+      return Optional.of(
+          "Select a registered tool, or general_chat_tool for ordinary chat with the original question.");
+    }
+    if (QuoteTool.TOOL_NAME.equals(action.toolCall())) {
+      return Optional.empty();
+    }
+    String value = argumentValue(action);
+    if (value == null || value.isBlank()) {
+      return Optional.of(
+          "Provide a non-blank "
+              + argumentKey(action.toolCall())
+              + " argument for the selected tool.");
+    }
+    return Optional.empty();
   }
 
-  private java.util.Optional<String> invalid(String reason, String correction) {
-    return java.util.Optional.of(reason + " " + correction);
+  /** Converts a validated tool action into the graph's canonical invocation arguments. */
+  public ToolCall toToolCall(PlannerAction action) {
+    if (validate(action).isPresent() || "finish".equals(action.toolCall())) {
+      throw new IllegalArgumentException("Expected a valid tool invocation");
+    }
+    if (QuoteTool.TOOL_NAME.equals(action.toolCall())) {
+      return new ToolCall(action.toolCall(), Map.of());
+    }
+    return new ToolCall(
+        action.toolCall(), Map.of(argumentKey(action.toolCall()), argumentValue(action)));
+  }
+
+  private static String argumentKey(String toolName) {
+    return switch (toolName) {
+      case UserTool.TOOL_NAME -> "username";
+      case OrderDetailsTool.TOOL_NAME -> "userId";
+      default -> "query";
+    };
+  }
+
+  private static String argumentValue(PlannerAction action) {
+    return switch (action.toolCall()) {
+      case UserTool.TOOL_NAME -> action.arguments().username();
+      case OrderDetailsTool.TOOL_NAME -> action.arguments().userId();
+      default -> action.arguments().query();
+    };
   }
 }
