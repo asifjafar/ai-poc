@@ -1,11 +1,13 @@
 package com.responsive.chatbot.poc.service;
 
+import com.responsive.chatbot.poc.configuration.RetrievalSettings;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common;
 import io.qdrant.client.grpc.JsonWithInt;
 import io.qdrant.client.grpc.Points;
+import jakarta.annotation.PreDestroy;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -13,7 +15,18 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -32,20 +45,47 @@ public class VectorStoreService {
   private final QdrantClient qdrantClient;
   private final EmbeddingModel embeddingModel;
   private final PassageReranker reranker;
+  private final RetrievalSettings settings;
+  private final ExecutorService denseWorkers;
+  private final ExecutorService keywordWorkers;
+  private final ExecutorService rerankWorkers;
+  private final Map<String, CachedIndex> indexes = new ConcurrentHashMap<>();
+
+  private record IndexSnapshot(Bm25Search index, long createdAt) {}
+
+  private static final class CachedIndex {
+    private final ReentrantLock lock = new ReentrantLock();
+    private volatile IndexSnapshot snapshot;
+  }
 
   /** Initializes retrieval with Qdrant, the embedding model and passage reranker. */
   public VectorStoreService(
-      QdrantClient qdrantClient, EmbeddingModel embeddingModel, PassageReranker reranker) {
+      QdrantClient qdrantClient,
+      EmbeddingModel embeddingModel,
+      PassageReranker reranker,
+      RetrievalSettings settings) {
     this.qdrantClient = qdrantClient;
     this.embeddingModel = embeddingModel;
     this.reranker = reranker;
+    this.settings = settings;
+    this.denseWorkers = workers("dense-retrieval", settings.branchWorkers());
+    this.keywordWorkers = workers("keyword-retrieval", settings.branchWorkers());
+    this.rerankWorkers = workers("passage-rerank", settings.rerankWorkers());
   }
 
   /** Returns ranked passages with their original source metadata and retrieval scores. */
   public List<RetrievedChunk> searchVectorStore(String userInput, String collectionName) {
+    long started = System.nanoTime();
+    long deadline = started + settings.branchTimeout().toNanos();
+    Future<List<RetrievedChunk>> denseTask =
+        submit(denseWorkers, () -> denseSearch(userInput, collectionName), List.of(), "dense");
+    Future<List<Bm25Search.Match>> keywordTask =
+        submit(
+            keywordWorkers, () -> keywordSearch(userInput, collectionName), List.of(), "keyword");
     try {
-      List<RetrievedChunk> dense = denseSearch(userInput, collectionName);
-      List<Bm25Search.Match> keyword = keywordSearch(userInput, collectionName);
+      List<RetrievedChunk> dense = await(denseTask, deadline, List.of(), "dense");
+      List<Bm25Search.Match> keyword = await(keywordTask, deadline, List.of(), "keyword");
+      long retrievalMs = elapsed(started);
       Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
       Map<String, Double> scores = new LinkedHashMap<>();
       for (int i = 0; i < dense.size(); i++) {
@@ -65,16 +105,27 @@ public class VectorStoreService {
               .sorted(Comparator.comparingDouble(RetrievedChunk::fusionScore).reversed())
               .limit(RERANK_LIMIT)
               .toList();
-      List<RetrievedChunk> result =
-          reranker.rerank(userInput, fused).stream().limit(CONTEXT_LIMIT).toList();
+      long rerankStarted = System.nanoTime();
+      List<RetrievedChunk> ranked = fused;
+      if (settings.rerankEnabled() && fused.size() > 1) {
+        Future<List<RetrievedChunk>> ranking =
+            submit(rerankWorkers, () -> reranker.rerank(userInput, fused), fused, "reranking");
+        ranked =
+            await(ranking, rerankStarted + settings.rerankTimeout().toNanos(), fused, "reranking");
+      }
+      List<RetrievedChunk> result = ranked.stream().limit(CONTEXT_LIMIT).toList();
       log.info(
-          "Retrieved {} dense and {} keyword matches; returning {} passages from {}",
+          "Retrieved {} dense and {} keyword matches in {} ms; reranking {} ms; returning {} passages from {}",
           dense.size(),
           keyword.size(),
+          retrievalMs,
+          elapsed(rerankStarted),
           result.size(),
           collectionName);
       return result;
     } catch (InterruptedException e) {
+      denseTask.cancel(true);
+      keywordTask.cancel(true);
       Thread.currentThread().interrupt();
       log.warn("Hybrid retrieval interrupted", e);
       return List.of();
@@ -95,7 +146,8 @@ public class VectorStoreService {
               .setLimit(SEED_LIMIT)
               .addAllVector(vector)
               .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true));
-      List<Points.ScoredPoint> seeds = qdrantClient.searchAsync(search.build()).get();
+      List<Points.ScoredPoint> seeds =
+          qdrantClient.searchAsync(search.build(), settings.qdrantTimeout()).get();
       Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
       Set<Long> clusters = new LinkedHashSet<>();
       for (Points.ScoredPoint seed : seeds) {
@@ -120,6 +172,49 @@ public class VectorStoreService {
 
   private List<Bm25Search.Match> keywordSearch(String query, String collectionName)
       throws InterruptedException {
+    try {
+      return keywordIndex(collectionName).rank(query, KEYWORD_LIMIT);
+    } catch (InterruptedException e) {
+      throw e;
+    } catch (Exception e) {
+      log.warn("Keyword retrieval failed; continuing with dense matches", e);
+      return List.of();
+    }
+  }
+
+  private Bm25Search keywordIndex(String collectionName) throws Exception {
+    CachedIndex cache = indexes.computeIfAbsent(collectionName, ignored -> new CachedIndex());
+    IndexSnapshot snapshot = cache.snapshot;
+    if (fresh(snapshot)) {
+      return snapshot.index();
+    }
+    cache.lock.lockInterruptibly();
+    try {
+      snapshot = cache.snapshot;
+      if (fresh(snapshot)) {
+        return snapshot.index();
+      }
+      long started = System.nanoTime();
+      List<RetrievedChunk> chunks = loadKeywordCorpus(collectionName);
+      Bm25Search index = Bm25Search.build(chunks);
+      cache.snapshot = new IndexSnapshot(index, System.nanoTime());
+      log.info(
+          "Built BM25 index for {} with {} passages in {} ms",
+          collectionName,
+          chunks.size(),
+          elapsed(started));
+      return index;
+    } finally {
+      cache.lock.unlock();
+    }
+  }
+
+  private boolean fresh(IndexSnapshot snapshot) {
+    return snapshot != null
+        && System.nanoTime() - snapshot.createdAt() < settings.keywordIndexTtl().toNanos();
+  }
+
+  private List<RetrievedChunk> loadKeywordCorpus(String collectionName) throws Exception {
     Points.ScrollPoints.Builder scroll =
         Points.ScrollPoints.newBuilder()
             .setCollectionName(collectionName)
@@ -127,25 +222,18 @@ public class VectorStoreService {
             .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true))
             .setWithVectors(Points.WithVectorsSelector.newBuilder().setEnable(false));
     Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
-    try {
-      Points.ScrollResponse page;
-      do {
-        page = qdrantClient.scrollAsync(scroll.build()).get();
-        for (Points.RetrievedPoint point : page.getResultList()) {
-          RetrievedChunk chunk = readChunk(collectionName, point.getPayloadMap(), null);
-          chunks.putIfAbsent(chunk.id(), chunk);
-        }
-        if (page.hasNextPageOffset()) {
-          scroll.setOffset(page.getNextPageOffset());
-        }
-      } while (page.hasNextPageOffset());
-      return Bm25Search.rank(query, List.copyOf(chunks.values()), KEYWORD_LIMIT);
-    } catch (InterruptedException e) {
-      throw e;
-    } catch (Exception e) {
-      log.warn("Keyword retrieval failed; continuing with dense matches", e);
-      return List.of();
-    }
+    Points.ScrollResponse page;
+    do {
+      page = qdrantClient.scrollAsync(scroll.build(), settings.qdrantTimeout()).get();
+      for (Points.RetrievedPoint point : page.getResultList()) {
+        RetrievedChunk chunk = readChunk(collectionName, point.getPayloadMap(), null);
+        chunks.putIfAbsent(chunk.id(), chunk);
+      }
+      if (page.hasNextPageOffset()) {
+        scroll.setOffset(page.getNextPageOffset());
+      }
+    } while (page.hasNextPageOffset());
+    return List.copyOf(chunks.values());
   }
 
   private void expand(
@@ -167,7 +255,8 @@ public class VectorStoreService {
                               .addMust(
                                   ConditionFactory.matchValues(
                                       "cluster_id", List.copyOf(clusters))))
-                      .build())
+                      .build(),
+                  settings.qdrantTimeout())
               .get();
       for (Points.ScoredPoint candidate : candidates) {
         RetrievedChunk chunk =
@@ -183,6 +272,56 @@ public class VectorStoreService {
     } catch (ExecutionException e) {
       log.warn("Cluster expansion failed; returning initial vector matches", e);
     }
+  }
+
+  private ExecutorService workers(String name, int count) {
+    return new ThreadPoolExecutor(
+        count,
+        count,
+        0L,
+        TimeUnit.MILLISECONDS,
+        new ArrayBlockingQueue<>(settings.queueCapacity()),
+        Thread.ofPlatform().name(name + "-", 0).factory(),
+        new ThreadPoolExecutor.AbortPolicy());
+  }
+
+  private <T> Future<T> submit(
+      ExecutorService executor, Callable<T> task, T fallback, String stage) {
+    try {
+      return executor.submit(task);
+    } catch (RejectedExecutionException e) {
+      log.warn("Retrieval {} queue is full; using fallback", stage);
+      return CompletableFuture.completedFuture(fallback);
+    }
+  }
+
+  private <T> T await(Future<T> task, long deadline, T fallback, String stage)
+      throws InterruptedException {
+    try {
+      return task.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException e) {
+      task.cancel(true);
+      log.warn("Retrieval {} timed out; using fallback", stage);
+      return fallback;
+    } catch (ExecutionException e) {
+      log.warn("Retrieval {} failed; using fallback", stage, e);
+      return fallback;
+    } catch (InterruptedException e) {
+      task.cancel(true);
+      throw e;
+    }
+  }
+
+  private static long elapsed(long started) {
+    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+  }
+
+  /** Stops the bounded retrieval and reranking workers when the application closes. */
+  @PreDestroy
+  public void shutdown() {
+    denseWorkers.shutdownNow();
+    keywordWorkers.shutdownNow();
+    rerankWorkers.shutdownNow();
   }
 
   private static double reciprocalRank(int index) {
