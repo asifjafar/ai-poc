@@ -2,6 +2,7 @@ package com.responsive.chatbot.poc.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.responsive.chatbot.poc.model.RetrievedChunk;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -37,7 +38,7 @@ public class PassageReranker {
   }
 
   /** Ranks passages by relevance to the query and retains the input order if ranking fails. */
-  public List<String> rerank(String query, List<String> passages) {
+  public List<RetrievedChunk> rerank(String query, List<RetrievedChunk> passages) {
     if (passages.size() < 2) {
       return passages;
     }
@@ -45,7 +46,7 @@ public class PassageReranker {
     try {
       List<Map<String, Object>> candidates = new ArrayList<>();
       for (int i = 0; i < passages.size(); i++) {
-        candidates.add(Map.of("id", i + 1, "text", passages.get(i)));
+        candidates.add(Map.of("id", i + 1, "text", passages.get(i).content()));
       }
       String input = MAPPER.writeValueAsString(Map.of("question", query, "passages", candidates));
       String response =
@@ -65,7 +66,7 @@ public class PassageReranker {
         throw new IllegalArgumentException("Ranking must contain all passage IDs");
       }
       Set<Integer> seen = new HashSet<>();
-      List<String> ordered = new ArrayList<>();
+      List<RetrievedChunk> ordered = new ArrayList<>();
       for (JsonNode id : ranking) {
         if (!id.isIntegralNumber()
             || !id.canConvertToInt()

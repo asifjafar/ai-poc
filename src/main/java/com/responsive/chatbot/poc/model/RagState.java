@@ -63,13 +63,13 @@ public class RagState extends AgentState {
   }
 
   /** Returns the passages available for relevance evaluation. */
-  public List<String> candidates() {
-    return this.<List<String>>value(CANDIDATES).orElse(List.of());
+  public List<RetrievedChunk> candidates() {
+    return this.<List<RetrievedChunk>>value(CANDIDATES).orElse(List.of());
   }
 
   /** Returns the passages selected by the relevance evaluator. */
-  public List<String> evidence() {
-    return this.<List<String>>value(EVIDENCE).orElse(List.of());
+  public List<RetrievedChunk> evidence() {
+    return this.<List<RetrievedChunk>>value(EVIDENCE).orElse(List.of());
   }
 
   /** Returns the remaining information gap identified by evaluation. */

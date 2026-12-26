@@ -111,7 +111,7 @@ The finished chunks are embedded again so each vector represents its full passag
 [VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) retrieves and ranks passages in three stages.
 
 1. **Candidate retrieval.** Dense search returns five global cosine matches and up to three additional matches from relevant non-noise clusters. Cluster matches must be within 0.15 of the best global cosine score. Independently, [Bm25Search](src/main/java/com/responsive/chatbot/poc/service/Bm25Search.java) ranks the collection by exact query terms, using term frequency, inverse document frequency and document-length normalization (k1 = 1.2, b = 0.75). It returns up to eight keyword matches. Case-insensitive Unicode word/number tokenization preserves exact terms such as section numbers and legal definitions.
-2. **Reciprocal rank fusion (RRF).** Merge the two ordered result lists by passage text. Each passage receives a score of the sum of 1 / (60 + rank) across the lists in which it appears. This combines the dense and lexical rankings without requiring cosine and BM25 scores to share a scale. Forward up to 12 unique candidates.
+2. **Reciprocal rank fusion (RRF).** Merge the two ordered result lists by stable passage ID. Each passage receives a score of the sum of 1 / (60 + rank) across the lists in which it appears. This combines the dense and lexical rankings without requiring cosine and BM25 scores to share a scale. Forward up to 12 unique candidates.
 3. **Listwise LLM reranking.** [PassageReranker](src/main/java/com/responsive/chatbot/poc/service/PassageReranker.java) sends the query and numbered candidate passages to the local Mistral model. The model ranks the passages by relevance and returns JSON containing their IDs. The application validates that each candidate ID occurs exactly once, then sends up to eight of the original passages to the relevance evaluator. Invalid rankings or failed inference fall back to RRF order.
 
 For example, a query such as `What does section 3 say about an affidavit?` can benefit from both dense retrieval for related provisions and keyword matching for the exact term "affidavit" and section number. Fusion brings those results together and reranking prioritizes passages that address the full query.
@@ -143,11 +143,19 @@ flowchart TD
 3. If evidence is partial or missing, rewrite the search query using the original question, earlier queries and the information gap. Retain previously selected evidence and retrieve additional passages from the same collection.
 4. Generate an answer using only the selected passages once the evaluator marks them sufficient. If three retrieval attempts are exhausted, or the rewritten query repeats an earlier query, return a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure.
 
-The evaluator sees up to 12 distinct candidate passages per round and may select up to eight. The loop performs at most three retrieval attempts and two rewrites per document tool call. The final answer always addresses the original question. Both local Mistral and Azure OpenAI use the same workflow. Evaluator judgments are model-dependent and do not independently verify the generated answer.
+The evaluator sees up to 12 distinct candidate passages per round and may select up to eight. The loop performs at most three retrieval attempts and two rewrites per document tool call. The final answer always addresses the original question and includes validated source references. Both local Mistral and Azure OpenAI use the same workflow. Evaluator judgments are model-dependent and do not independently verify the generated answer.
 
 For example, a question about both casual leave entitlement and carry-over rules may retrieve evidence about entitlement first. The evaluator can retain that passage, identify the missing carry-over rule, and ask a rewritten search query to fill the gap.
 
-**Collection storage.** The semantic ingestion pipeline uses `legal_clauses_semantic_v1` and `leave_policy_semantic_v1`. Startup populates these collections when missing or empty, and both tools query the corresponding names. Existing collections stay available. Existing semantic collections are reused by hybrid search; no new chunk embeddings are needed for this update.
+#### Structured retrieval and source citations
+
+PDF ingestion extracts each physical page separately before semantic chunking. Every Qdrant passage stores its source filename, one-based chunk index, cluster ID and physical PDF page number when available. Plain-text policy passages use their filename and chunk index. Pages are PDF viewer positions, which can differ from printed page labels.
+
+[RetrievedChunk](src/main/java/com/responsive/chatbot/poc/model/RetrievedChunk.java) carries that provenance together with a collection-scoped passage ID and available dense, BM25 and reciprocal rank fusion scores. Missing branch scores are null. Fusion, reranking and the relevance loop preserve the original passage identity, even if passages on different pages have identical text.
+
+The answer model returns structured claims with supporting evidence IDs. [CitationRenderer](src/main/java/com/responsive/chatbot/poc/service/CitationRenderer.java) validates that each claim references at least one selected passage and that all references exist. Java assigns citation numbers and renders the source list from stored metadata. For example, a supported statement may appear as “The definition includes the specified term. [1]” followed by “[1] document.pdf, PDF page 3, chunk 12”. The API continues to return text. Citation numbering is local to each document tool response. The checks verify references and provenance; they do not prove that a passage supports every generated claim.
+
+**Collection migration.** Startup indexes new `legal_clauses_semantic_v2` and `leave_policy_semantic_v2` collections with source metadata. The older v1 collections remain available. First startup after upgrading requires local embeddings and Qdrant to rebuild chunks. Both document tools automatically use the v2 collections.
 
 ## Run locally
 
