@@ -552,7 +552,7 @@ export AZURE_OPENAI_DEPLOYMENT='your-chat-deployment-name'
 SPRING_PROFILES_ACTIVE=azure sh ./mvnw spring-boot:run
 ```
 
-Use the resource endpoint and deployment name shown in Foundry for an Azure OpenAI chat deployment. Choose a deployment that supports JSON mode and the configured temperature and token limits. Planning, specialist agents, reranking, relevance grading, rewriting and answer generation will use that deployment. Structured calls use Spring AI entity conversion together with Azure's JSON object response format. Normal chat remains free-text.
+Use the resource endpoint and deployment name shown in Foundry for an Azure OpenAI chat deployment. Choose a deployment that supports JSON mode and the configured temperature and token limits. Planning, specialist agents, reranking, relevance grading, rewriting and answer generation use that deployment by default; per-role overrides are described below. Structured calls use Spring AI entity conversion together with Azure's JSON object response format. Normal chat remains free-text.
 
 Embeddings continue through local nomic-embed-text so existing collections remain compatible. To eliminate the local Ollama dependency entirely, configure a separate Azure embedding deployment, switch the embedding provider, and rebuild the vector collections under new names. Vectors from different embedding models must not be mixed even if their dimensions match.
 
@@ -561,3 +561,14 @@ See [Microsoft Foundry JSON mode](https://learn.microsoft.com/en-us/azure/foundr
 Dependencies upgraded in this migration include Spring Boot 3.5.16, Spring AI 1.1.8, LangGraph4j 1.9.15, Qdrant Java client 1.21.0 and PDFBox 2.0.37. The build retains Java 21 and the Spring Boot 3.5 compatibility line.
 
 Local planning uses JSON mode, a 4,096-token context and up to 512 generated tokens for supervisor decisions or 256 for specialist actions. Answer generation uses an 8,192-token context and up to 1,024 generated tokens. Azure uses the configured deployment with the same supervisor and specialist response budgets.
+
+### Per-role model routing
+
+Optional overrides select a model within the active chat provider; they do not switch providers. For Ollama, values are model names available locally. For Azure OpenAI, values are deployment names in the configured resource.
+
+- `APP_MODEL_ROUTING_PLANNING`: planner and supervisor.
+- `APP_MODEL_ROUTING_CLASSIFICATION`: structured decisions and classifications.
+- `APP_MODEL_ROUTING_GENERATION`: answers, general chat, hypothetical documents and query rewrites.
+- `APP_MODEL_ROUTING_VERIFICATION`: answer grounding checks.
+
+- An unset or blank override uses the provider's configured default. The corresponding properties are `app.model-routing.planning`, `.classification`, `.generation`, and `.verification`. Structured roles require models that support the existing JSON response mode. Embeddings are unaffected.

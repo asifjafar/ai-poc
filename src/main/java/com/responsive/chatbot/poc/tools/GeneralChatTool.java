@@ -1,5 +1,7 @@
 package com.responsive.chatbot.poc.tools;
 
+import com.responsive.chatbot.poc.service.ModelRouting;
+
 import com.responsive.chatbot.poc.model.ConversationMessage;
 import com.responsive.chatbot.poc.model.ToolResult;
 import java.util.List;
@@ -35,11 +37,10 @@ public class GeneralChatTool implements ToolDefinition {
           """;
 
   private final ChatClient languageModel;
+  private final ModelRouting routing;
 
   /** Initializes general chat with the configured model client. */
-  public GeneralChatTool(ChatClient languageModel) {
-    this.languageModel = languageModel;
-  }
+  public GeneralChatTool(ChatClient languageModel, ModelRouting routing) { this.languageModel = languageModel; this.routing = routing; }
 
   /** Generates a conversational answer using the graph-owned conversation snapshot. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
@@ -48,9 +49,11 @@ public class GeneralChatTool implements ToolDefinition {
     List<ConversationMessage> history =
         (List<ConversationMessage>)
             context.getContext().getOrDefault("conversationHistory", List.of());
+    var request = languageModel.prompt();
+    var options = routing.options(ModelRouting.Role.GENERATION);
+    if (options != null) request = request.options(options);
     String response =
-        languageModel
-            .prompt()
+        request
             .system(
                 "You are a helpful assistant. Use conversation history to answer the latest question.")
             .messages(history.stream().map(ConversationMessage::toMessage).toList())
