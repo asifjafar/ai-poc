@@ -1,13 +1,11 @@
 package com.responsive.chatbot.poc.tools;
 
+import com.responsive.chatbot.poc.model.ConversationMessage;
 import com.responsive.chatbot.poc.model.ToolResult;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
@@ -37,28 +35,28 @@ public class GeneralChatTool implements ToolDefinition {
           """;
 
   private final ChatClient languageModel;
-  private final ChatMemory memory;
 
-  /** Initializes general chat with the configured model client and session memory. */
-  public GeneralChatTool(ChatClient languageModel, ChatMemory memory) {
+  /** Initializes general chat with the configured model client. */
+  public GeneralChatTool(ChatClient languageModel) {
     this.languageModel = languageModel;
-    this.memory = memory;
   }
 
-  /** Generates a conversational answer using session history and saves the exchange in memory. */
+  /** Generates a conversational answer using the graph-owned conversation snapshot. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
   public ToolResult search(String query, ToolContext context) {
-    String memoryId = (String) context.getContext().get("memoryId");
+    @SuppressWarnings("unchecked")
+    List<ConversationMessage> history =
+        (List<ConversationMessage>)
+            context.getContext().getOrDefault("conversationHistory", List.of());
     String response =
         languageModel
             .prompt()
             .system(
                 "You are a helpful assistant. Use conversation history to answer the latest question.")
-            .messages(memory.get(memoryId))
+            .messages(history.stream().map(ConversationMessage::toMessage).toList())
             .user(query)
             .call()
             .content();
-    memory.add(memoryId, List.of(new UserMessage(query), new AssistantMessage(response)));
     return ToolResult.success(response);
   }
 

@@ -103,6 +103,8 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
         Map.of(
             "question",
             state.query(),
+            "conversation",
+            state.conversationHistory(),
             "remainingCalls",
             SimpleState.MAX_TOOL_CALLS - observations.size(),
             "history",

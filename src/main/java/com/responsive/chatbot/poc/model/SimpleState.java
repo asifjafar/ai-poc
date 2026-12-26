@@ -11,6 +11,7 @@ import org.bsc.langgraph4j.state.Channels;
 
 public class SimpleState extends AgentState {
   public static final String QUERY = "query";
+  public static final String CONVERSATION_HISTORY = "conversationHistory";
   public static final String MEMORY_ID = "memoryId";
   public static final String PENDING_TOOL = "pendingTool";
   public static final String TOOL_HISTORY = "toolHistory";
@@ -39,7 +40,8 @@ public class SimpleState extends AgentState {
           TOOL_HISTORY, Channels.appender(ArrayList::new),
           STATUS, Channels.base((prev, next) -> next),
           FINAL_RESPONSE, Channels.base((prev, next) -> next),
-          APPROVAL, Channels.base((prev, next) -> next));
+          APPROVAL, Channels.base((prev, next) -> next),
+          CONVERSATION_HISTORY, Channels.base((prev, next) -> next));
 
   /** Creates graph state from the supplied channel values. */
   public SimpleState(Map<String, Object> initData) {
@@ -48,7 +50,26 @@ public class SimpleState extends AgentState {
 
   /** Creates the initial graph input for a question and session. */
   public static Map<String, Object> input(String query, String memoryId) {
-    return Map.of(QUERY, query, MEMORY_ID, memoryId, STATUS, Status.ROUTE);
+    return input(query, memoryId, List.of());
+  }
+
+  /** Creates initial graph state with the conversation snapshot for this turn. */
+  public static Map<String, Object> input(
+      String query, String memoryId, List<ConversationMessage> history) {
+    return Map.of(
+        QUERY,
+        query,
+        MEMORY_ID,
+        memoryId,
+        STATUS,
+        Status.ROUTE,
+        CONVERSATION_HISTORY,
+        List.copyOf(history));
+  }
+
+  /** Returns the conversation context captured when this turn started. */
+  public List<ConversationMessage> conversationHistory() {
+    return this.<List<ConversationMessage>>value(CONVERSATION_HISTORY).orElse(List.of());
   }
 
   /** Returns the original user question. */

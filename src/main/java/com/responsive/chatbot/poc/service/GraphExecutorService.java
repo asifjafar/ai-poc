@@ -10,6 +10,7 @@ import com.responsive.chatbot.poc.node.LlmAgentNode;
 import com.responsive.chatbot.poc.node.ToolsNode;
 import com.responsive.chatbot.poc.tools.SimpleToolExecutor;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.bsc.langgraph4j.GraphStateException;
 import org.bsc.langgraph4j.StateGraph;
@@ -23,27 +24,42 @@ public class GraphExecutorService {
   private static final Logger log = LoggerFactory.getLogger(GraphExecutorService.class);
   private final MyAgent chatAgent;
   private final SimpleToolExecutor toolExecutor;
+  private final ConversationMemory memory;
 
   /** Initializes the service with the planner and registered tool executor. */
-  public GraphExecutorService(MyAgent chatAgent, SimpleToolExecutor toolExecutor) {
+  public GraphExecutorService(
+      MyAgent chatAgent, SimpleToolExecutor toolExecutor, ConversationMemory memory) {
     this.chatAgent = chatAgent;
     this.toolExecutor = toolExecutor;
+    this.memory = memory;
   }
 
   /** Executes the graph for the given question and session, returning its terminal response. */
   public String runGraph(String query, String memoryId) {
-    try {
-      SimpleState output =
-          graphDefinition(false).compile().invoke(SimpleState.input(query, memoryId)).orElseThrow();
-      log.info(
-          "Graph finished with status {} after {} tool calls",
-          output.status(),
-          output.toolHistory().size());
-      return output.finalResponse().orElseThrow();
-    } catch (Exception e) {
-      log.error("Unexpected error during graph execution", e);
-      throw new RuntimeException("Unexpected error in graph", e);
-    }
+    UUID conversationId = UUID.fromString(memoryId);
+    return memory.locked(
+        conversationId,
+        () -> {
+          try {
+            SimpleState output =
+                graphDefinition(false)
+                    .compile()
+                    .invoke(SimpleState.input(query, memoryId, memory.snapshot(conversationId)))
+                    .orElseThrow();
+            String response = output.finalResponse().orElseThrow();
+            if (output.status() == SimpleState.Status.COMPLETE) {
+              memory.record(conversationId, query, response);
+            }
+            log.info(
+                "Graph finished with status {} after {} tool calls",
+                output.status(),
+                output.toolHistory().size());
+            return response;
+          } catch (Exception e) {
+            log.error("Unexpected error during graph execution", e);
+            throw new RuntimeException("Unexpected error in graph", e);
+          }
+        });
   }
 
   StateGraph<SimpleState> graphDefinition(boolean requireApproval) throws GraphStateException {

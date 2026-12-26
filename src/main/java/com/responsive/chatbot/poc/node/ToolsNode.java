@@ -27,7 +27,7 @@ public class ToolsNode implements NodeAction<SimpleState> {
     ToolCall call = state.pendingTool();
     int step = state.toolHistory().size() + 1;
     log.info("Executing graph step {}: {}", step, call.name());
-    ToolResult result = executor.execute(call, state.memoryId());
+    ToolResult result = executor.execute(call, state.memoryId(), state.conversationHistory());
 
     Map<String, Object> updates = new HashMap<>();
     updates.put(SimpleState.TOOL_HISTORY, new SimpleState.ToolExecution(step, call, result));
