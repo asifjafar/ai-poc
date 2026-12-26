@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.springframework.ai.chat.memory.ChatMemory;
@@ -30,6 +31,22 @@ public class ConversationMemory {
   public <T> T locked(UUID id, Supplier<T> operation) {
     var lock = locks[Math.floorMod(id.hashCode(), locks.length)];
     lock.lock();
+    try {
+      return operation.get();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Acquires the same conversation lock but allows a waiting stream to be cancelled. */
+  public <T> T lockedInterruptibly(UUID id, Supplier<T> operation) {
+    var lock = locks[Math.floorMod(id.hashCode(), locks.length)];
+    try {
+      lock.lockInterruptibly();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new CancellationException("Conversation wait interrupted");
+    }
     try {
       return operation.get();
     } finally {

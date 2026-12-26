@@ -15,8 +15,14 @@ import com.responsive.chatbot.poc.tools.SimpleToolExecutor;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import org.bsc.langgraph4j.CompiledGraph;
+import org.bsc.langgraph4j.GraphInput;
 import org.bsc.langgraph4j.GraphStateException;
+import org.bsc.langgraph4j.NodeOutput;
+import org.bsc.langgraph4j.RunnableConfig;
 import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.Command;
 import org.slf4j.Logger;
@@ -46,38 +52,106 @@ public class GraphExecutorService {
     this.metrics = metrics;
   }
 
+  /** Public graph progress excluding prompts, tool arguments and intermediate answers. */
+  public record Progress(String node, SimpleState.Status status, int completedToolCalls) {}
+
+  /** Terminal response and outcome produced by the completed graph. */
+  public record ChatResult(String response, SimpleState.Status status, int completedToolCalls) {}
+
   /** Executes the graph for the given question and session, returning its terminal response. */
   public String runGraph(String query, String memoryId) {
     UUID conversationId = UUID.fromString(memoryId);
     return memory.locked(
-        conversationId,
-        () -> {
-          var sample = metrics.start();
-          String outcome = "error";
-          try {
-            SimpleState output =
-                graphDefinition(false)
-                    .compile()
-                    .invoke(SimpleState.input(query, memoryId, memory.snapshot(conversationId)))
-                    .orElseThrow();
-            String response = output.finalResponse().orElseThrow();
-            if (output.status() == SimpleState.Status.COMPLETE) {
-              memory.record(conversationId, query, response);
-            }
-            log.info(
-                "Graph finished with status {} after {} tool calls",
-                output.status(),
-                output.toolHistory().size());
-            outcome = output.status().name();
-            metrics.count("app.ai.graph.tool.calls", "chat", output.toolHistory().size());
-            return response;
-          } catch (Exception e) {
-            log.error("Unexpected error during graph execution", e);
-            throw new RuntimeException("Unexpected error in graph", e);
-          } finally {
-            metrics.stop(sample, "app.ai.graph.execution", "chat", outcome);
-          }
-        });
+        conversationId, () -> execute(query, conversationId, null, null).response());
+  }
+
+  /** Streams node progress from the same graph and persists its completed conversation turn. */
+  public ChatResult streamGraph(
+      String query,
+      UUID conversationId,
+      Consumer<Progress> progress,
+      Consumer<Runnable> registerCancellation) {
+    return memory.lockedInterruptibly(
+        conversationId, () -> execute(query, conversationId, progress, registerCancellation));
+  }
+
+  private ChatResult execute(
+      String query,
+      UUID conversationId,
+      Consumer<Progress> progress,
+      Consumer<Runnable> registerCancellation) {
+    var sample = metrics.start();
+    String outcome = "error";
+    try {
+      var graph = graphDefinition(false).compile();
+      var input =
+          GraphInput.args(
+              SimpleState.input(query, conversationId.toString(), memory.snapshot(conversationId)));
+      SimpleState output =
+          progress == null
+              ? graph.invoke(input, RunnableConfig.empty()).orElseThrow()
+              : consumeStream(graph, input, progress, registerCancellation);
+      String response = output.finalResponse().orElseThrow();
+      if (output.status() == SimpleState.Status.COMPLETE) {
+        memory.record(conversationId, query, response);
+      }
+      log.info(
+          "Graph finished with status {} after {} tool calls",
+          output.status(),
+          output.toolHistory().size());
+      outcome = output.status().name();
+      metrics.count("app.ai.graph.tool.calls", "chat", output.toolHistory().size());
+      return new ChatResult(response, output.status(), output.toolHistory().size());
+    } catch (CancellationException e) {
+      outcome = "cancelled";
+      throw e;
+    } catch (Exception e) {
+      log.error("Unexpected error during graph execution", e);
+      throw new RuntimeException("Unexpected error in graph", e);
+    } finally {
+      metrics.stop(sample, "app.ai.graph.execution", "chat", outcome);
+    }
+  }
+
+  private SimpleState consumeStream(
+      CompiledGraph<SimpleState> graph,
+      GraphInput input,
+      Consumer<Progress> progress,
+      Consumer<Runnable> registerCancellation) {
+    var stream = graph.stream(input, RunnableConfig.empty());
+    NodeOutput<SimpleState> last = null;
+    boolean completed = false;
+    try {
+      registerCancellation.accept(() -> stream.cancel(true));
+      for (NodeOutput<SimpleState> output : stream) {
+        if (stream.isCancelled() || Thread.currentThread().isInterrupted()) {
+          throw new CancellationException("Graph stream cancelled");
+        }
+        last = output;
+        if (!output.isSTART() && !output.isEND()) {
+          progress.accept(
+              new Progress(
+                  output.node(), output.state().status(), output.state().toolHistory().size()));
+        }
+      }
+      if (stream.isCancelled() || Thread.currentThread().isInterrupted()) {
+        throw new CancellationException("Graph stream cancelled");
+      }
+      if (last == null || !last.isEND()) {
+        throw new IllegalStateException("Graph stream ended without a terminal state");
+      }
+      completed = true;
+      return last.state();
+    } catch (RuntimeException e) {
+      if (stream.isCancelled() || Thread.currentThread().isInterrupted()) {
+        throw new CancellationException("Graph stream cancelled");
+      }
+      throw e;
+    } finally {
+      if (!completed) {
+        stream.cancel(true);
+      }
+    }
   }
 
   StateGraph<SimpleState> graphDefinition(boolean requireApproval) throws GraphStateException {
