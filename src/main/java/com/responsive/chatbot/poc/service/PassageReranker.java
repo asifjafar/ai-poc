@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.azure.openai.AzureOpenAiChatOptions;
+import org.springframework.ai.azure.openai.AzureOpenAiResponseFormat;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
@@ -34,10 +36,18 @@ public class PassageReranker {
   public PassageReranker(ChatClient model, Environment environment, PocMetrics metrics) {
     this.model = model;
     this.metrics = metrics;
+    // todo: Choose an Azure OpenAI chat deployment that supports JSON mode.
+    // The active profile selects Azure options automatically.
     this.rankingOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
             ? OllamaChatOptions.builder().format("json").numPredict(256).build()
-            : ChatOptions.builder().maxTokens(256).build();
+            : AzureOpenAiChatOptions.builder()
+                .maxTokens(256)
+                .responseFormat(
+                    AzureOpenAiResponseFormat.builder()
+                        .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                        .build())
+                .build();
   }
 
   /** Ranks passages by relevance to the query and retains the input order if ranking fails. */

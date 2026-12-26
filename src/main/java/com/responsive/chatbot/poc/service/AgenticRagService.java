@@ -21,6 +21,8 @@ import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.Command;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.azure.openai.AzureOpenAiChatOptions;
+import org.springframework.ai.azure.openai.AzureOpenAiResponseFormat;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
@@ -48,14 +50,28 @@ public class AgenticRagService {
     this.retrieval = retrieval;
     this.model = model;
     this.metrics = metrics;
+    // todo: Choose an Azure OpenAI chat deployment that supports JSON mode.
+    // The active profile selects Azure options automatically.
     this.decisionOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
             ? OllamaChatOptions.builder().format("json").numPredict(256).build()
-            : ChatOptions.builder().maxTokens(256).build();
+            : AzureOpenAiChatOptions.builder()
+                .maxTokens(256)
+                .responseFormat(
+                    AzureOpenAiResponseFormat.builder()
+                        .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                        .build())
+                .build();
     this.answerOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
             ? OllamaChatOptions.builder().format("json").numPredict(1024).build()
-            : ChatOptions.builder().maxTokens(1024).build();
+            : AzureOpenAiChatOptions.builder()
+                .maxTokens(1024)
+                .responseFormat(
+                    AzureOpenAiResponseFormat.builder()
+                        .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                        .build())
+                .build();
   }
 
   /**
