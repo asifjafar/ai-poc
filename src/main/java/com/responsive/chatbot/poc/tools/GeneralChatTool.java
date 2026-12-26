@@ -1,9 +1,8 @@
 package com.responsive.chatbot.poc.tools;
 
-import com.responsive.chatbot.poc.service.ModelRouting;
-
 import com.responsive.chatbot.poc.model.ConversationMessage;
 import com.responsive.chatbot.poc.model.ToolResult;
+import com.responsive.chatbot.poc.service.ModelRouting;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,7 +39,10 @@ public class GeneralChatTool implements ToolDefinition {
   private final ModelRouting routing;
 
   /** Initializes general chat with the configured model client. */
-  public GeneralChatTool(ChatClient languageModel, ModelRouting routing) { this.languageModel = languageModel; this.routing = routing; }
+  public GeneralChatTool(ChatClient languageModel, ModelRouting routing) {
+    this.languageModel = languageModel;
+    this.routing = routing;
+  }
 
   /** Generates a conversational answer using the graph-owned conversation snapshot. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)

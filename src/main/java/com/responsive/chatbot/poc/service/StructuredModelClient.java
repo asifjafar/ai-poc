@@ -80,12 +80,13 @@ public class StructuredModelClient {
   }
 
   private ChatOptions options(Budget budget) {
-    ModelRouting.Role role = switch (budget) {
-      case PLANNER, SUPERVISOR -> ModelRouting.Role.PLANNING;
-      case DECISION -> ModelRouting.Role.CLASSIFICATION;
-      case ANSWER, SHORT_GENERATION -> ModelRouting.Role.GENERATION;
-      case VERIFICATION -> ModelRouting.Role.VERIFICATION;
-      };
+    ModelRouting.Role role =
+        switch (budget) {
+          case PLANNER, SUPERVISOR -> ModelRouting.Role.PLANNING;
+          case DECISION -> ModelRouting.Role.CLASSIFICATION;
+          case ANSWER, SHORT_GENERATION -> ModelRouting.Role.GENERATION;
+          case VERIFICATION -> ModelRouting.Role.VERIFICATION;
+        };
     String model = routing.model(role);
 
     if (ollama) {
@@ -97,13 +98,13 @@ public class StructuredModelClient {
       return builder.build();
     }
     // todo: Use an Azure deployment that supports JSON object mode.
-    var builder = AzureOpenAiChatOptions.builder()
-        .maxTokens(budget.tokens)
-        .responseFormat(
-            AzureOpenAiResponseFormat.builder()
-                .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
-                .build())
-        ;
+    var builder =
+        AzureOpenAiChatOptions.builder()
+            .maxTokens(budget.tokens)
+            .responseFormat(
+                AzureOpenAiResponseFormat.builder()
+                    .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                    .build());
     if (model != null) builder.deploymentName(model);
     return builder.build();
   }
