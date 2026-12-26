@@ -82,36 +82,82 @@ public class VectorStoreService {
     return metrics.measure(
         "app.ai.retrieval.execution",
         "hybrid",
-        () -> retrieve(userInput, collectionName),
+        () -> retrieve(userInput, List.of(userInput), collectionName),
         result -> result.isEmpty() ? "empty" : "success");
   }
 
-  private List<RetrievedChunk> retrieve(String userInput, String collectionName) {
+  /** Runs bounded cluster-aware dense retrieval without keyword search or model reranking. */
+  public List<RetrievedChunk> searchDense(String query, String collectionName) {
+    return metrics.measure(
+        "app.ai.retrieval.execution",
+        "dense",
+        () -> {
+          long deadline = System.nanoTime() + settings.branchTimeout().toNanos();
+          var task =
+              submit(
+                  denseWorkers,
+                  () -> denseSearch(query, collectionName),
+                  List.<RetrievedChunk>of(),
+                  "dense");
+          try {
+            var result =
+                await(task, deadline, List.of(), "dense").stream().limit(CONTEXT_LIMIT).toList();
+            metrics.count("app.ai.retrieval.passages", "dense", result.size());
+            metrics.count("app.ai.retrieval.passages", "returned", result.size());
+            return result;
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.<RetrievedChunk>of();
+          }
+        },
+        result -> result.isEmpty() ? "empty" : "success");
+  }
+
+  /**
+   * Fuses independent hybrid rankings across queries and reranks once against the original
+   * question.
+   */
+  public List<RetrievedChunk> searchMultipleQueries(
+      String question, List<String> queries, String collectionName) {
+    return metrics.measure(
+        "app.ai.retrieval.execution",
+        "multi_query",
+        () -> retrieve(question, queries, collectionName),
+        result -> result.isEmpty() ? "empty" : "success");
+  }
+
+  private List<RetrievedChunk> retrieve(
+      String question, List<String> queries, String collectionName) {
     long started = System.nanoTime();
     long deadline = started + settings.branchTimeout().toNanos();
-    Future<List<RetrievedChunk>> denseTask =
-        submit(denseWorkers, () -> denseSearch(userInput, collectionName), List.of(), "dense");
-    Future<List<Bm25Search.Match>> keywordTask =
-        submit(
-            keywordWorkers, () -> keywordSearch(userInput, collectionName), List.of(), "keyword");
+    List<Future<List<RetrievedChunk>>> denseTasks = new ArrayList<>();
+    List<Future<List<Bm25Search.Match>>> keywordTasks = new ArrayList<>();
+    for (String query : queries) {
+      denseTasks.add(
+          submit(denseWorkers, () -> denseSearch(query, collectionName), List.of(), "dense"));
+      keywordTasks.add(
+          submit(keywordWorkers, () -> keywordSearch(query, collectionName), List.of(), "keyword"));
+    }
     try {
-      List<RetrievedChunk> dense = await(denseTask, deadline, List.of(), "dense");
-      List<Bm25Search.Match> keyword = await(keywordTask, deadline, List.of(), "keyword");
-      long retrievalMs = elapsed(started);
       Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
-      Map<String, Double> scores = new LinkedHashMap<>();
-      for (int i = 0; i < dense.size(); i++) {
-        RetrievedChunk chunk = dense.get(i);
-        double score = reciprocalRank(i);
-        scores.put(chunk.id(), score);
-        chunks.put(chunk.id(), chunk.withScores(chunk.denseScore(), null, score));
+      int denseCount = 0;
+      int keywordCount = 0;
+      for (int queryIndex = 0; queryIndex < queries.size(); queryIndex++) {
+        List<RetrievedChunk> dense =
+            await(denseTasks.get(queryIndex), deadline, List.of(), "dense");
+        List<Bm25Search.Match> keyword =
+            await(keywordTasks.get(queryIndex), deadline, List.of(), "keyword");
+        denseCount += dense.size();
+        keywordCount += keyword.size();
+        for (int i = 0; i < dense.size(); i++) {
+          mergeRank(chunks, dense.get(i), i);
+        }
+        for (int i = 0; i < keyword.size(); i++) {
+          var match = keyword.get(i);
+          mergeRank(chunks, match.chunk().withScores(null, match.score(), 0.0), i);
+        }
       }
-      for (int i = 0; i < keyword.size(); i++) {
-        var match = keyword.get(i);
-        RetrievedChunk chunk = chunks.getOrDefault(match.chunk().id(), match.chunk());
-        double score = scores.merge(chunk.id(), reciprocalRank(i), Double::sum);
-        chunks.put(chunk.id(), chunk.withScores(chunk.denseScore(), match.score(), score));
-      }
+      long retrievalMs = elapsed(started);
       List<RetrievedChunk> fused =
           chunks.values().stream()
               .sorted(Comparator.comparingDouble(RetrievedChunk::fusionScore).reversed())
@@ -121,30 +167,58 @@ public class VectorStoreService {
       List<RetrievedChunk> ranked = fused;
       if (settings.rerankEnabled() && fused.size() > 1) {
         Future<List<RetrievedChunk>> ranking =
-            submit(rerankWorkers, () -> reranker.rerank(userInput, fused), fused, "reranking");
+            submit(rerankWorkers, () -> reranker.rerank(question, fused), fused, "reranking");
         ranked =
             await(ranking, rerankStarted + settings.rerankTimeout().toNanos(), fused, "reranking");
       }
       List<RetrievedChunk> result = ranked.stream().limit(CONTEXT_LIMIT).toList();
       log.info(
-          "Retrieved {} dense and {} keyword matches in {} ms; reranking {} ms; returning {} passages from {}",
-          dense.size(),
-          keyword.size(),
+          "Retrieved {} dense and {} keyword matches across {} queries in {} ms; reranking {} ms; returning {} passages from {}",
+          denseCount,
+          keywordCount,
+          queries.size(),
           retrievalMs,
           elapsed(rerankStarted),
           result.size(),
           collectionName);
-      metrics.count("app.ai.retrieval.passages", "dense", dense.size());
-      metrics.count("app.ai.retrieval.passages", "keyword", keyword.size());
+      metrics.count("app.ai.retrieval.passages", "dense", denseCount);
+      metrics.count("app.ai.retrieval.passages", "keyword", keywordCount);
       metrics.count("app.ai.retrieval.passages", "returned", result.size());
       return result;
     } catch (InterruptedException e) {
-      denseTask.cancel(true);
-      keywordTask.cancel(true);
+      denseTasks.forEach(task -> task.cancel(true));
+      keywordTasks.forEach(task -> task.cancel(true));
       Thread.currentThread().interrupt();
       log.warn("Hybrid retrieval interrupted", e);
       return List.of();
     }
+  }
+
+  private void mergeRank(Map<String, RetrievedChunk> chunks, RetrievedChunk incoming, int rank) {
+    RetrievedChunk previous = chunks.get(incoming.id());
+    double score = reciprocalRank(rank);
+    if (previous == null) {
+      chunks.put(
+          incoming.id(),
+          incoming.withScores(incoming.denseScore(), incoming.keywordScore(), score));
+    } else {
+      chunks.put(
+          incoming.id(),
+          previous.withScores(
+              maxScore(previous.denseScore(), incoming.denseScore()),
+              maxScore(previous.keywordScore(), incoming.keywordScore()),
+              previous.fusionScore() + score));
+    }
+  }
+
+  private static Double maxScore(Double previous, Double incoming) {
+    if (previous == null) {
+      return incoming;
+    }
+    if (incoming == null) {
+      return previous;
+    }
+    return Math.max(previous, incoming);
   }
 
   private List<RetrievedChunk> denseSearch(String userInput, String collectionName)
@@ -181,7 +255,7 @@ public class VectorStoreService {
       throw e;
     } catch (Exception e) {
       metrics.event("app.ai.retrieval.fallbacks", "dense", "error");
-      log.warn("Dense retrieval failed; continuing with keyword search", e);
+      log.warn("Dense retrieval failed; returning no dense matches", e);
       return List.of();
     }
   }

@@ -199,30 +199,41 @@ Retrieval logs report candidate counts and duration separately from reranking. A
 
 The retrieval settings and model ranking are initial heuristics. Their impact on answer quality and latency needs evaluation on representative questions.
 
-#### Agentic RAG workflow
+#### Adaptive Agentic RAG workflow
 
-Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, current search query, attempted queries, selected evidence and final result. The main tool graph still controls which document tool to invoke.
+Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, retrieval strategy, focused queries, retrieval round budget, attempted queries, selected evidence and final result. The main tool graph controls which document tool to invoke.
 
 ```mermaid
 flowchart TD
-    A([START]) --> B[Hybrid retrieval and reranking]
+    A([START]) --> K[Classify question]
+    K -->|Simple| B[Cluster-aware dense retrieval]
+    K -->|Exact terms or uncertain| H[Hybrid retrieval and reranking]
+    K -->|Compound| M[Multi-query hybrid retrieval and reranking]
     B --> C[Evaluate evidence against original question]
-    C -->|Sufficient evidence| D[Generate grounded answer]
-    C -->|Insufficient, budget remains| E[Rewrite the search query]
+    H --> C
+    M --> C
+    C -->|Sufficient evidence| D[Generate cited answer]
+    C -->|Dense insufficient, budget remains| H
+    C -->|Hybrid or multi-query insufficient, budget remains| E[Rewrite search query]
     C -->|Budget exhausted| F([END - insufficient evidence])
-    E -->|New query| B
+    E -->|New query| H
     E -->|Repeated query| F
     D --> G([END - answer])
 ```
 
-1. Retrieve passages using the existing hybrid retrieval pipeline.
-2. Ask the selected Spring AI chat model to return relevant passage IDs, whether those passages are sufficient to answer the original question, and a description of any information gap. Validate the IDs against the supplied passages.
-3. If evidence is partial or missing, rewrite the search query using the original question, earlier queries and the information gap. Retain previously selected evidence and retrieve additional passages from the same collection.
-4. Generate an answer using only the selected passages once the evaluator marks them sufficient. If three retrieval attempts are exhausted, or the rewritten query repeats an earlier query, return a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure.
+| Strategy | Intended use | Retrieval |
+| --- | --- | --- |
+| `DENSE` | One straightforward semantic information need | Cluster-aware vector search, without keyword search or LLM reranking |
+| `HYBRID` | Exact terms, section numbers, definitions, or ambiguous questions | Dense and BM25 retrieval, reciprocal rank fusion and optional reranking |
+| `MULTI_QUERY` | Compound questions and comparisons | Original question plus up to two distinct focused queries, parallel dense/BM25 branches, shared reciprocal rank fusion and one optional rerank against the original question |
 
-The evaluator sees up to 12 distinct candidate passages per round and may select up to eight. The loop performs at most three retrieval attempts and two rewrites per document tool call. The final answer always addresses the original question and includes validated source references. Both local Mistral and Azure OpenAI use the same workflow. Evaluator judgments are model-dependent and do not independently verify the generated answer.
+The selected Spring AI chat model classifies each document question once. A malformed classification or classifier failure falls back to hybrid retrieval. Multi-query branches use the existing bounded retrieval pools and share one retrieval deadline; the fused passages are deduplicated by stable passage ID before reranking.
 
-For example, a question about both casual leave entitlement and carry-over rules may retrieve evidence about entitlement first. The evaluator can retain that passage, identify the missing carry-over rule, and ask a rewritten search query to fill the gap.
+All three paths evaluate evidence against the original question. Insufficient dense results escalate to hybrid retrieval using the same question. Insufficient hybrid or multi-query results trigger a focused rewrite when the retrieval budget permits, retaining previously selected evidence. Rewrites always use hybrid retrieval and cannot repeat an already attempted query.
+
+Each document tool call permits at most three retrieval rounds, two rewrites and five query executions (three in the initial multi-query round and up to two subsequent hybrid queries). The evaluator sees up to 12 unique passages and can select up to eight. Generation uses the selected evidence and validates source references. If the evidence stays insufficient, the workflow returns a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure. Local Mistral and Azure OpenAI use the same workflow. Classification and relevance decisions are model-dependent, and grounding is not independently verified.
+
+For example, a compound question about sick leave entitlement and maternity leave can begin with multi-query retrieval to gather evidence for both parts. A question about a particular section of the General Clauses Act can begin with hybrid retrieval to preserve exact terminology.
 
 #### Structured retrieval and source citations
 
@@ -281,13 +292,14 @@ Application-specific metric families:
 | `app.ai.graph.tool.calls` | Number of completed tool calls per terminal graph or workflow |
 | `app.ai.workflow.execution` | Start/resume duration and resulting status |
 | `app.ai.workflow.decisions` | Approved/rejected human decisions |
-| `app.ai.retrieval.execution` | End-to-end hybrid retrieval duration |
+| `app.ai.retrieval.execution` | End-to-end retrieval duration by strategy |
 | `app.ai.retrieval.stage` | Dense, keyword and reranking worker execution time |
 | `app.ai.retrieval.fallbacks` | Retrieval branch, timeout and fallback events |
 | `app.ai.retrieval.index` | BM25 cache builds and hits |
 | `app.ai.retrieval.passages` | Dense, keyword and returned passage counts |
 | `app.ai.rag.execution` and `app.ai.rag.stage` | Agentic RAG workflow and node durations |
 | `app.ai.rag.attempts` and `app.ai.rag.evaluation` | Retrieval/rewrite counts and evidence sufficiency |
+| `app.ai.rag.strategy.selected`, `app.ai.rag.strategy.executions`, `app.ai.rag.strategy.fallbacks` | Classified routes, executed strategies and fallback outcomes |
 
 Spring AI also exposes native `gen_ai.client.operation`, `gen_ai.client.token.usage` (when the provider reports token usage), and `spring.ai.chat.client` metrics. Actuator provides HTTP, JVM and process metrics. Application metrics use bounded stage and outcome labels; prompts, tool arguments, responses, workflow IDs and conversation IDs are excluded from metric labels. Content observation logging is disabled by default. No external tracing exporter or Prometheus server is required for local inspection.
 
