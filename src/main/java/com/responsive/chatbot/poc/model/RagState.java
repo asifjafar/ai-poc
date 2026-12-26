@@ -13,6 +13,7 @@ public class RagState extends AgentState {
   public static final String SEARCH_QUERY = "searchQuery";
   public static final String STRATEGY = "strategy";
   public static final String SUBQUERIES = "subqueries";
+  public static final String HYPOTHETICAL_DOCUMENT = "hypotheticalDocument";
   public static final String ATTEMPTS = "attempts";
   public static final String ATTEMPTED_QUERIES = "attemptedQueries";
   public static final String CANDIDATES = "candidates";
@@ -27,7 +28,8 @@ public class RagState extends AgentState {
   public enum Strategy {
     DENSE,
     HYBRID,
-    MULTI_QUERY
+    MULTI_QUERY,
+    HYDE
   }
 
   public enum Decision {
@@ -45,6 +47,7 @@ public class RagState extends AgentState {
           Map.entry(SEARCH_QUERY, Channels.base((prev, next) -> next)),
           Map.entry(STRATEGY, Channels.base((prev, next) -> next)),
           Map.entry(SUBQUERIES, Channels.base((prev, next) -> next)),
+          Map.entry(HYPOTHETICAL_DOCUMENT, Channels.base((prev, next) -> next)),
           Map.entry(ATTEMPTS, Channels.base((prev, next) -> next)),
           Map.entry(ATTEMPTED_QUERIES, Channels.base((prev, next) -> next)),
           Map.entry(CANDIDATES, Channels.base((prev, next) -> next)),
@@ -84,6 +87,11 @@ public class RagState extends AgentState {
   /** Returns the focused queries selected for multi-query retrieval. */
   public List<String> subqueries() {
     return this.<List<String>>value(SUBQUERIES).orElse(List.of());
+  }
+
+  /** Returns the temporary synthetic passage used exclusively for HyDE vector retrieval. */
+  public String hypotheticalDocument() {
+    return this.<String>value(HYPOTHETICAL_DOCUMENT).orElseThrow();
   }
 
   /** Returns the number of completed retrieval rounds, independent of query count. */

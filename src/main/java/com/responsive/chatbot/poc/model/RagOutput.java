@@ -21,6 +21,9 @@ public final class RagOutput {
   /** Alternative search query for the missing information. */
   public record QueryRewrite(@JsonProperty(required = true) String query) {}
 
+  /** Synthetic document-like passage used only as a dense retrieval input. */
+  public record HypotheticalDocument(@JsonProperty(required = true) String document) {}
+
   /** Ranked passage IDs in descending order of relevance. */
   public record Ranking(@JsonProperty(required = true) List<Integer> ranking) {}
 

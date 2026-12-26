@@ -280,7 +280,7 @@ The retrieval settings and model ranking are initial heuristics. Their impact on
 
 #### Adaptive Agentic RAG workflow
 
-Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, retrieval strategy, focused queries, retrieval round budget, attempted queries, selected evidence, draft claims, verification feedback and final result. The main tool graph controls which document tool to invoke.
+Both document tools invoke an independent, nested LangGraph4j workflow in [AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java). [RagState](src/main/java/com/responsive/chatbot/poc/model/RagState.java) tracks the original question, collection, retrieval strategy, focused queries, a temporary hypothetical document, retrieval round budget, attempted queries, selected evidence, draft claims, verification feedback and final result. The main tool graph controls which document tool to invoke.
 
 ```mermaid
 flowchart TD
@@ -288,12 +288,16 @@ flowchart TD
     K -->|Simple| B[Cluster-aware dense retrieval]
     K -->|Exact terms or uncertain| H[Hybrid retrieval and reranking]
     K -->|Compound| M[Multi-query hybrid retrieval and reranking]
+    K -->|Indirect or conceptual| Y[Generate hypothetical document]
+    Y -->|Valid| Z[HyDE dense and original hybrid retrieval]
+    Y -->|Invalid or unavailable| H
+    Z --> C
     B --> C[Evaluate evidence against original question]
     H --> C
     M --> C
     C -->|Sufficient evidence| D[Generate draft claims]
     C -->|Dense insufficient, budget remains| H
-    C -->|Hybrid or multi-query insufficient, budget remains| E[Rewrite search query]
+    C -->|Hybrid, multi-query or HyDE insufficient, budget remains| E[Rewrite search query]
     C -->|Budget exhausted| F([END - insufficient evidence])
     E -->|New query| H
     E -->|Repeated query| F
@@ -304,7 +308,7 @@ flowchart TD
     V -->|Invalid review or provider failure| X([END - failure])
     R -->|Regeneration available| D
     R -->|Dense, retrieval budget remains| H
-    R -->|Hybrid or multi-query, retrieval budget remains| E
+    R -->|Hybrid, multi-query or HyDE, retrieval budget remains| E
     R -->|Budget exhausted| F
 ```
 
@@ -313,14 +317,41 @@ flowchart TD
 | `DENSE` | One straightforward semantic information need | Cluster-aware vector search, without keyword search or LLM reranking |
 | `HYBRID` | Exact terms, section numbers, definitions, or ambiguous questions | Dense and BM25 retrieval, reciprocal rank fusion and optional reranking |
 | `MULTI_QUERY` | Compound questions and comparisons | Original question plus up to two distinct focused queries, parallel dense/BM25 branches, shared reciprocal rank fusion and one optional rerank against the original question |
+| `HYDE` | Abstract or indirectly phrased questions where document terminology may differ from the user wording | Embed a hypothetical document and fuse its dense matches with the original dense and BM25 results, then optionally rerank against the original question |
 
-The selected Spring AI chat model classifies each document question once. A malformed classification or classifier failure falls back to hybrid retrieval. Multi-query branches use the existing bounded retrieval pools and share one retrieval deadline; the fused passages are deduplicated by stable passage ID before reranking.
+The selected Spring AI chat model classifies each document question once. A malformed classification or classifier failure falls back to hybrid retrieval. Multi-query and HyDE branches use the existing bounded retrieval pools and share one retrieval deadline; the fused passages are deduplicated by stable passage ID before reranking.
 
-All three paths evaluate evidence against the original question. Insufficient dense results escalate to hybrid retrieval using the same question. Insufficient hybrid or multi-query results trigger a focused rewrite when the retrieval budget permits, retaining previously selected evidence. Rewrites always use hybrid retrieval and cannot repeat an already attempted query.
+All four paths evaluate evidence against the original question. Insufficient dense results escalate to hybrid retrieval using the same question. Insufficient hybrid, multi-query or HyDE results trigger a focused rewrite when the retrieval budget permits, retaining previously selected evidence. Rewrites always use hybrid retrieval and cannot repeat an already attempted query.
 
-Each document tool call permits at most three retrieval rounds, two rewrites and five query executions (three in the initial multi-query round and up to two subsequent hybrid queries). The evaluator sees up to 12 unique passages and can select up to eight. Generation and grounding verification use the selected evidence. If the evidence stays insufficient, the workflow returns a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure. Local Mistral and Azure OpenAI use the same workflow.
+Each document tool call permits at most three retrieval rounds, two rewrites and five real search query executions (three in the initial multi-query round and up to two subsequent hybrid queries). A HyDE round adds one hypothetical-document dense branch and uses the same retrieval round budget. The evaluator sees up to 12 unique passages and can select up to eight. Generation and grounding verification use the selected evidence. If the evidence stays insufficient, the workflow returns a missing-evidence result. Malformed evaluator or rewrite responses return an explicit failure. Local Mistral and Azure OpenAI use the same workflow.
 
 For example, a compound question about sick leave entitlement and maternity leave can begin with multi-query retrieval to gather evidence for both parts. A question about a particular section of the General Clauses Act can begin with hybrid retrieval to preserve exact terminology.
+
+#### HyDE (Hypothetical Document Embeddings)
+
+HyDE helps bridge the vocabulary gap between a user's question and the wording of indexed documents. The adaptive classifier can select it for a conceptual or indirectly phrased question, such as “What if I cannot work because I am unwell?” The hypothetical-document generator produces a short, speculative passage using likely policy terminology, which can improve semantic matching with genuine document passages. See the [original HyDE paper by Gao et al.](https://aclanthology.org/2023.acl-long.99/).
+
+```mermaid
+flowchart TD
+    Q[Original question] --> H[generate_hypothetical]
+    Q --> D[Original dense search]
+    Q --> K[Original BM25 search]
+    H -->|Valid passage| E[Embed hypothetical passage]
+    H -->|Invalid or unavailable| F[Use original hybrid retrieval]
+    E --> V[Cluster-aware Qdrant dense search]
+    D --> R[Reciprocal rank fusion]
+    K --> R
+    V --> R
+    R --> S[Optional reranking against original question]
+    F --> S
+    S --> T[Real passages for relevance and grounding]
+```
+
+[AgenticRagService](src/main/java/com/responsive/chatbot/poc/service/AgenticRagService.java) generates one typed `RagOutput.HypotheticalDocument` of at most 1,200 characters. Blank, overlong, question-echoing or malformed output falls back to ordinary hybrid retrieval within the same round. A valid synthetic passage is embedded by the same Spring AI embedding model used for document ingestion. [VectorStoreService](src/main/java/com/responsive/chatbot/poc/service/VectorStoreService.java) runs the additional cluster-aware dense search in parallel with the original query's dense and BM25 searches. All rankings share the existing branch deadline, are deduplicated and fused by stored passage ID, and are optionally reranked once against the original query. If the additional branch fails or finds no matches, the original hybrid searches remain available.
+
+The synthetic passage is only a retrieval input and is cleared from graph state after retrieval. It is never indexed, added to evidence, passed to the answer or grounding prompts, cited, or persisted as a conversation answer. Existing Self-RAG relevance, source citation and grounding validation operate on real Qdrant passages. An insufficient HyDE round triggers the usual hybrid query rewrite if the retrieval budget permits. Each document tool call can generate at most one hypothetical document, and no new collection or dependency is required.
+
+HyDE adds a model call and an embedding search, so retrieval quality and latency depend on the model, corpus and question. It is selected adaptively rather than applied to every query.
 
 #### Self-RAG and hallucination detection
 
@@ -347,6 +378,7 @@ All model-driven graph decisions now use the shared [StructuredModelClient](src/
 | Supervisor planning | `PlannerDecision` with `PlannerAction` records |
 | Specialist planning | `PlannerAction` |
 | Adaptive strategy selection | `RagOutput.StrategySelection` |
+| Hypothetical document generation | `RagOutput.HypotheticalDocument` |
 | Passage reranking | `RagOutput.Ranking` |
 | Relevance evaluation | `RagOutput.RelevanceGrade` |
 | Query rewriting | `RagOutput.QueryRewrite` |
@@ -419,13 +451,14 @@ Application-specific metric families:
 | `app.ai.workflow.execution` | Start/resume duration and resulting status |
 | `app.ai.workflow.decisions` | Approved/rejected human decisions |
 | `app.ai.retrieval.execution` | End-to-end retrieval duration by strategy |
-| `app.ai.retrieval.stage` | Dense, keyword and reranking worker execution time |
+| `app.ai.retrieval.stage` | Dense, HyDE dense, keyword and reranking worker execution time |
 | `app.ai.retrieval.fallbacks` | Retrieval branch, timeout and fallback events |
 | `app.ai.retrieval.index` | BM25 cache builds and hits |
-| `app.ai.retrieval.passages` | Dense, keyword and returned passage counts |
+| `app.ai.retrieval.passages` | Dense, HyDE dense, keyword and returned passage counts |
 | `app.ai.rag.execution` and `app.ai.rag.stage` | Agentic RAG workflow and node durations |
 | `app.ai.rag.attempts` and `app.ai.rag.evaluation` | Retrieval/rewrite counts and evidence sufficiency |
 | `app.ai.rag.strategy.selected`, `app.ai.rag.strategy.executions`, `app.ai.rag.strategy.fallbacks` | Classified routes, executed strategies and fallback outcomes |
+| `app.ai.rag.hyde.generation` | Hypothetical document generation success and failure |
 | `app.ai.rag.generation` | Draft attempts and invalid or empty drafts |
 | `app.ai.rag.grounding`, `app.ai.rag.grounding.claims` | Verification outcomes and individual claim verdicts |
 | `app.ai.rag.grounding.recovery` | Regeneration, retrieval and abstention outcomes |
