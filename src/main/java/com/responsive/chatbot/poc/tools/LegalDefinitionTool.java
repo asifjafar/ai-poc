@@ -3,9 +3,7 @@ package com.responsive.chatbot.poc.tools;
 import static com.responsive.chatbot.poc.constants.AppConstant.CLAUSE_COLLECTION;
 
 import com.responsive.chatbot.poc.model.ToolResult;
-import com.responsive.chatbot.poc.service.VectorStoreService;
-import java.util.List;
-import org.springframework.ai.chat.client.ChatClient;
+import com.responsive.chatbot.poc.service.AgenticRagService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
@@ -33,41 +31,17 @@ public class LegalDefinitionTool implements ToolDefinition {
                     Only use this tool if the user's intent clearly matches one of the above categories related to the General Clauses Act, 1897.
                     """;
 
-  private final VectorStoreService vectorStoreService;
-  private final ChatClient languageModel;
+  private final AgenticRagService ragService;
 
-  /**
-   * Initializes the legal definition tool with document retrieval and the configured chat client.
-   */
-  public LegalDefinitionTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
-    this.vectorStoreService = vectorStoreService;
-    this.languageModel = languageModel;
+  /** Initializes the document tool with the agentic retrieval workflow. */
+  public LegalDefinitionTool(AgenticRagService ragService) {
+    this.ragService = ragService;
   }
 
-  /** Retrieves legal passages and generates an answer grounded in the retrieved context. */
+  /** Answers the question using the selected collection's evaluated document evidence. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
   public ToolResult search(String query) {
-    List<String> matchedChunks = vectorStoreService.searchVectorStore(query, CLAUSE_COLLECTION);
-    if (matchedChunks.isEmpty()) {
-      return ToolResult.notFound("No document passages could be retrieved for this question.");
-    }
-    String context = String.join("\n", matchedChunks);
-    String engineeredPrompt =
-        """
-                You are a helpful legal assistant.
-
-                Answer the question below using only the provided legal context.
-                Quote exact definitions and clauses where possible.
-                If a specific interpretation or definition (e.g. “shall be deemed”) is found, cite it directly.
-
-                Context:
-                %s
-
-                Question:
-                %s
-                """
-            .formatted(context, query);
-    return ToolResult.success(languageModel.prompt().user(engineeredPrompt).call().content());
+    return ragService.answer(query, CLAUSE_COLLECTION);
   }
 
   /** {@inheritDoc} */

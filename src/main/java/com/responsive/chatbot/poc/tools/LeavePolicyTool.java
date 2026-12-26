@@ -3,9 +3,7 @@ package com.responsive.chatbot.poc.tools;
 import static com.responsive.chatbot.poc.constants.AppConstant.POLICY_COLLECTION;
 
 import com.responsive.chatbot.poc.model.ToolResult;
-import com.responsive.chatbot.poc.service.VectorStoreService;
-import java.util.List;
-import org.springframework.ai.chat.client.ChatClient;
+import com.responsive.chatbot.poc.service.AgenticRagService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
@@ -34,38 +32,17 @@ public class LeavePolicyTool implements ToolDefinition {
 
                     Only use this tool if the user's intent clearly matches one of the above leave-related categories.""";
 
-  private final VectorStoreService vectorStoreService;
-  private final ChatClient languageModel;
+  private final AgenticRagService ragService;
 
-  /** Initializes the leave-policy tool with document retrieval and the configured chat client. */
-  public LeavePolicyTool(VectorStoreService vectorStoreService, ChatClient languageModel) {
-    this.vectorStoreService = vectorStoreService;
-    this.languageModel = languageModel;
+  /** Initializes the document tool with the agentic retrieval workflow. */
+  public LeavePolicyTool(AgenticRagService ragService) {
+    this.ragService = ragService;
   }
 
-  /** Retrieves leave-policy passages and generates an answer using the retrieved context. */
+  /** Answers the question using the selected collection's evaluated document evidence. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
   public ToolResult search(String query) {
-    List<String> matchedChunks = vectorStoreService.searchVectorStore(query, POLICY_COLLECTION);
-    if (matchedChunks.isEmpty()) {
-      return ToolResult.notFound("No document passages could be retrieved for this question.");
-    }
-    String context = String.join("\n", matchedChunks);
-    String engineeredPrompt =
-        """
-    Answer the following question using the provided policy chunks.
-    Combine relevant information from multiple chunks, even if they are from different sections.
-    Do not assume or invent information not explicitly present in the chunks.
-
-    Policy Chunks:
-    %s
-
-    Question:
-    %s
-    """
-            .formatted(context, query);
-
-    return ToolResult.success(languageModel.prompt().user(engineeredPrompt).call().content());
+    return ragService.answer(query, POLICY_COLLECTION);
   }
 
   /** {@inheritDoc} */
