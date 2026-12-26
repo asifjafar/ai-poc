@@ -19,15 +19,15 @@ public class OrderDetailsTool implements ToolDefinition {
                     IMPORTANT:
                     - This tool MUST NOT be called unless a valid **userId** is explicitly present in the arguments.
                     - NEVER call this tool directly from user messages that are phrased as questions or contain names (e.g., 'Where does Alice work?').
-                    - This is **step 2** in the order lookup flow. It should only be used **after** `user_tool` is called to retrieve the userId.
+                    - For a named order lookup, call `user_tool` first and wait for its result. If the userId was provided explicitly, use it directly.
 
                        When to use:
                     - Only when you already have the userId (e.g., 'U002').
                     - Do NOT infer or guess the userId from a name.
 
                        Example flow:
-                    1. user_tool({ "username": "Alice" }) ➝ returns userId 'U002'
-                    2. order_tool({ "userId": "U002" }) ➝ returns full order details
+                    1. user_tool({ "username": "Alice" }) ➝ returns userId 'U001'
+                    2. order_tool({ "userId": "U001" }) ➝ returns full order details
 
                        Returns:
                     - A list of ordered items including product name, quantity, and price.""";

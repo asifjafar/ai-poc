@@ -1,8 +1,8 @@
 package com.responsive.chatbot.poc.service;
 
-import com.responsive.chatbot.poc.model.PlannerAction;
+import com.responsive.chatbot.poc.model.PlannerDecision;
 
 public interface MyAgent {
   /** Returns the planner response for the supplied graph context. */
-  PlannerAction chat(String userInput);
+  PlannerDecision chat(String userInput);
 }

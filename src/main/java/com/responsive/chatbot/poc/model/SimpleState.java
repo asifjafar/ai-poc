@@ -14,6 +14,7 @@ public class SimpleState extends AgentState {
   public static final String CONVERSATION_HISTORY = "conversationHistory";
   public static final String MEMORY_ID = "memoryId";
   public static final String PENDING_TOOL = "pendingTool";
+  public static final String PENDING_BATCH = "pendingBatch";
   public static final String TOOL_HISTORY = "toolHistory";
   public static final String STATUS = "status";
   public static final String APPROVAL = "approval";
@@ -23,6 +24,7 @@ public class SimpleState extends AgentState {
   public enum Status {
     ROUTE,
     EXECUTE,
+    PARALLEL,
     COMPLETE,
     FAILED,
     REJECTED
@@ -37,6 +39,7 @@ public class SimpleState extends AgentState {
           QUERY, Channels.base((prev, next) -> next),
           MEMORY_ID, Channels.base((prev, next) -> next),
           PENDING_TOOL, Channels.base((prev, next) -> next),
+          PENDING_BATCH, Channels.base((prev, next) -> next),
           TOOL_HISTORY, Channels.appender(ArrayList::new),
           STATUS, Channels.base((prev, next) -> next),
           FINAL_RESPONSE, Channels.base((prev, next) -> next),
@@ -85,6 +88,11 @@ public class SimpleState extends AgentState {
   /** Returns the tool request awaiting execution. */
   public ToolCall pendingTool() {
     return this.<ToolCall>value(PENDING_TOOL).orElseThrow();
+  }
+
+  /** Returns the independent tool requests selected for the current parallel round. */
+  public List<ToolCall> pendingBatch() {
+    return this.<List<ToolCall>>value(PENDING_BATCH).orElse(List.of());
   }
 
   /** Returns the ordered history of completed tool invocations. */

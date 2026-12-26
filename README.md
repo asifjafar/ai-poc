@@ -22,18 +22,23 @@ The table traces the expected path through the [sample data](src/main/java/com/r
 | 2 | The Java tool looks up Alice in an in-memory map. | `ToolResult(SUCCESS, userId="U001")` |
 | 3 | The planner reads the completed lookup alongside the original question. | Step 1 supplies `U001` |
 | 4 | The router selects the order lookup. | `order_tool(userId="U001")` |
-| 5 | The planner selects the completed order step with `{"tool_call":"finish","arguments":{"steps":[2]}}`. The API returns its full output. | `MacBook Air M2, Qty: 1, ₹99,000` |
+| 5 | The planner selects the completed order step with `{"actions":[{"tool_call":"finish","arguments":{"steps":[2]}}]}`. The API returns its full output. | `MacBook Air M2, Qty: 1, ₹99,000` |
 
 If the name is missing from the map, the first tool returns `User not found.` and the planner can select that result. This keeps the second lookup dependent on a successful first result.
 
 ## How the graph works
 
-[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) composes the supervisor, three domain-specific LangGraph4j subgraphs, the optional human approval node, and the shared execution node. The supervisor proposes a tool or selects final results. The specialist reviews the proposed call using a scoped Spring AI prompt and the same conversation and execution history. Java validates that the specialist can only request its registered domain tools.
+[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) composes the supervisor, three domain-specific LangGraph4j subgraphs, the optional human approval node, and the shared execution node. The supervisor proposes one or more independent tool calls or selects final results. The specialist reviews the proposed call using a scoped Spring AI prompt and the same conversation and execution history. Java validates that the specialist can only request its registered domain tools.
 
 ```mermaid
 flowchart TD
     Start([START]) --> Supervisor["Supervisor · router_agent"]
-    Supervisor -->|Order tools| Orders[Orders specialist subgraph]
+    Supervisor -->|Independent batch| ParallelPlan[Parallel specialist reviews]
+    ParallelPlan -->|Validated batch| ParallelTools[Parallel tool execution]
+    ParallelPlan -->|Invalid batch| Finish
+    ParallelTools -->|Joined results| Supervisor
+    ParallelTools -->|Failure| Finish
+    Supervisor -->|Single order tool| Orders[Orders specialist subgraph]
     Supervisor -->|Document tools| Research[Research specialist subgraph]
     Supervisor -->|Chat or quotes| General[General specialist subgraph]
     Orders --> Gate{Human-reviewed workflow?}
@@ -53,7 +58,7 @@ flowchart TD
 | Research | `leave_policy_tool`, `legal_definition_tool` |
 | General | `general_chat_tool`, `quote_tool` |
 
-[SpecialistAgentNode](src/main/java/com/responsive/chatbot/poc/node/SpecialistAgentNode.java) confirms or refines the supervisor's proposal. Each specialist subgraph emits a validated pending request, and all actual calls pass through the parent's execution node. Compound questions can move between domains as results become available. The four-tool-call budget and single-use approval checkpoints apply across specialists. Local Mistral or Azure OpenAI supplies both the supervisor and specialist planning calls. Each specialist action adds a model call and can retry once if the action is invalid.
+[SpecialistAgentNode](src/main/java/com/responsive/chatbot/poc/node/SpecialistAgentNode.java) confirms or refines the supervisor's proposal. A single-tool action follows its specialist subgraph and shared execution node. Parallel rounds run the same domain-scoped specialist checks and shared tool executor on independent branch snapshots. Compound questions can move between domains as results become available. The four-tool-call budget and single-use approval checkpoints apply across specialists. Local Mistral or Azure OpenAI supplies both the supervisor and specialist planning calls. Each specialist action adds a model call and can retry once if the action is invalid.
 
 ### Structured graph state
 
@@ -65,18 +70,60 @@ flowchart TD
 | `memoryId` | String | Conversation UUID from the application |
 | `conversationHistory` | List of conversation messages | Snapshot of recent exchanges captured at the start of the turn |
 | `pendingTool` | [ToolCall](src/main/java/com/responsive/chatbot/poc/model/ToolCall.java) | Replace with the next validated tool request; remove after execution |
-| `toolHistory` | List of ToolExecution records | Append one numbered call/result record per invocation |
-| `status` | ROUTE, EXECUTE, COMPLETE, FAILED | Replace with the next workflow state |
+| `pendingBatch` | List of ToolCall records | Replace with the current independent round, then remove after execution |
+| `toolHistory` | List of ToolExecution records | Append numbered call/result records in supervisor plan order |
+| `status` | ROUTE, EXECUTE, PARALLEL, COMPLETE, FAILED, REJECTED | Replace with the next workflow state |
 | `finalResponse` | String | Set the terminal API response |
 
 A `ToolCall` contains the tool name and immutable string arguments. A [ToolResult](src/main/java/com/responsive/chatbot/poc/model/ToolResult.java) contains a typed outcome (`SUCCESS`, `NOT_FOUND`, `UNKNOWN_TOOL`, or `FAILED`), output text and an optional resolved user ID. The graph uses these outcome fields and status values to select edges.
 
 1. **Initialize.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the original question and memory ID. The graph starts in `ROUTE` with empty tool history.
-2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the original question, remaining tool budget and numbered execution history to Mistral. Each observation includes the tool, arguments, outcome and the first 1,000 characters of its output. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts JSON into a typed proposal. The specialist subgraph validates domain ownership and the final arguments, dropping any model-supplied memory ID.
-3. **Execute a tool.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) passes the typed request and the graph's session ID to [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java). The executor uses the tool's annotated Java method and returns an explicit result. The node appends the invocation to history and clears the pending request.
-4. **Continue or finish.** Every successful or missing lookup returns control to the planner. It can request another tool with arguments derived from the question and observed results, or return `{"tool_call":"finish","arguments":{"steps":[2]}}` to select a completed step. For a compound request, `{"tool_call":"finish","arguments":{"steps":[2,4]}}` returns both full outputs in the selected order, separated by a blank line. Generated answer text is never substituted for the stored outputs.
+2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the original question, remaining tool budget and numbered execution history to Mistral. Each observation includes the tool, arguments, outcome and the first 1,000 characters of its output. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. Spring AI converts the response into a typed decision containing one or more actions. Java validates domain ownership, dependencies, the tool budget and final arguments. Session identity comes from the application.
+3. **Execute a tool or batch.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) passes the typed request and the graph's session ID to [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java). The executor uses the tool's annotated Java method and returns an explicit result. The node appends the invocation to history and clears the pending request. Parallel rounds use the review and execution nodes described below.
+4. **Continue or finish.** Every successful or missing lookup returns control to the planner. It can request another tool with arguments derived from the question and observed results, or return `{"actions":[{"tool_call":"finish","arguments":{"steps":[2]}}]}` to select a completed step. For a compound request, `{"actions":[{"tool_call":"finish","arguments":{"steps":[3,4]}}]}` returns both full outputs in the selected order, separated by a blank line. Generated answer text is never substituted for the stored outputs.
 
-For example, “What did Alice and Bob order?” can take four tool calls: resolve Alice, fetch her order, resolve Bob, fetch his order. Other combinations use the same loop. Each successful path adds one final planning call. The executor still handles an unknown tool by attempting general chat with the original question. A duplicate tool request gets one correction turn before the graph fails. Invalid result selections and requests for a fifth execution terminate with a controlled failure.
+The executor handles an unknown tool in the serial path by attempting general chat with the original question. Repeated or dependent tool plans receive a correction turn. Invalid result selections and calls beyond the four-tool budget terminate with a controlled failure.
+
+### Parallel agent execution
+
+The supervisor can propose several independent, read-only tool calls in one `PlannerDecision`. [ParallelToolPlan](src/main/java/com/responsive/chatbot/poc/tools/ParallelToolPlan.java) checks that every call is distinct, fits the remaining budget and has its required dependencies available from the original question, conversation or completed history. A missing user ID must be resolved in an earlier round before an order lookup can run.
+
+```mermaid
+flowchart TD
+    A[Supervisor: independent actions] --> B[parallel_plan]
+    B --> C[Specialist review: assignment 1]
+    B --> D[Specialist review: assignment 2]
+    C --> J{Validate joined plan}
+    D --> J
+    J -->|Valid| E[parallel_tools]
+    J -->|Invalid| F([END - failure])
+    E --> G[Run tool 1]
+    E --> H[Run tool 2]
+    G --> I[Join results in plan order]
+    H --> I
+    I -->|Successful or missing results| A
+    I -->|Failed result| F
+```
+
+[ParallelAgentService](src/main/java/com/responsive/chatbot/poc/service/ParallelAgentService.java) implements dynamic fan-out/fan-in inside the two LangGraph4j graph nodes. Each assignment is reviewed by its domain specialist using an independent state snapshot; the specialist must confirm the assigned tool and arguments. Only after every review passes the joined validation does the tool execution phase begin. Independent calls may belong to the same domain or different domains. The bounded worker pool and one shared deadline per phase limit concurrency and resource use. Results retain the supervisor's order rather than completion order, so step numbers and final answer selection stay deterministic.
+
+For “What did Alice and Bob order?”, the expected configuration is:
+
+| Round | Parallel calls | Result step IDs |
+| --- | --- | --- |
+| 1 | Resolve Alice and Bob concurrently | 1, 2 |
+| 2 | Retrieve orders using the resolved IDs concurrently | 3, 4 |
+| Finish | Select steps 3 and 4 | Both order outputs |
+
+The total budget remains four tool calls per turn. A single action uses the existing specialist subgraph. Human-reviewed workflows permit exactly one proposed action per checkpoint and require individual approval before execution, preserving the checkpoint API. Both ordinary chat and SSE use parallel execution; SSE publishes the joined `parallel_plan` and `parallel_tools` node updates. A failed review prevents the batch from running. Tool failures are collected in plan order and terminate the turn without recording a completed conversation. Timeout, cancellation and saturated queues are handled with bounded cancellation/failure outcomes; in-flight provider requests may take time to stop.
+
+| Setting | Default |
+| --- | --- |
+| `app.agents.parallel-workers` | `2` |
+| `app.agents.parallel-queue-capacity` | `16` |
+| `app.agents.parallel-timeout` | `5m` per phase |
+
+Actual concurrency and latency also depend on the selected model provider. Ollama may serialize inference, while independent non-model work can still overlap.
 
 ## Conversations and session isolation
 
@@ -297,7 +344,8 @@ All model-driven graph decisions now use the shared [StructuredModelClient](src/
 
 | Model call | Response type |
 | --- | --- |
-| Supervisor and specialist planning | `PlannerAction` |
+| Supervisor planning | `PlannerDecision` with `PlannerAction` records |
+| Specialist planning | `PlannerAction` |
 | Adaptive strategy selection | `RagOutput.StrategySelection` |
 | Passage reranking | `RagOutput.Ranking` |
 | Relevance evaluation | `RagOutput.RelevanceGrade` |
@@ -362,6 +410,9 @@ Application-specific metric families:
 | --- | --- |
 | `app.ai.graph.execution` | Synchronous graph duration and outcome |
 | `app.ai.agent.execution` | Supervisor and specialist planning duration and outcome |
+| `app.ai.agent.parallel.execution` | Parallel review and execution phase durations and outcomes |
+| `app.ai.agent.parallel.batch.size` | Size of each independent action round |
+| `app.ai.agent.parallel.fallbacks` | Rejected, timed-out or failed branch counters |
 | `app.ai.tool.execution` | Tool execution duration and structured outcome |
 | `app.ai.streaming.connections` | Chat stream completion, failure, timeout, disconnect, cancellation, shutdown and capacity rejection counts |
 | `app.ai.graph.tool.calls` | Number of completed tool calls per terminal graph or workflow |
@@ -423,4 +474,4 @@ See [Microsoft Foundry JSON mode](https://learn.microsoft.com/en-us/azure/foundr
 
 Dependencies upgraded in this migration include Spring Boot 3.5.16, Spring AI 1.1.8, LangGraph4j 1.9.15, Qdrant Java client 1.21.0 and PDFBox 2.0.37. The build retains Java 21 and the Spring Boot 3.5 compatibility line.
 
-Local planning uses JSON mode, a 4,096-token context and up to 256 generated tokens. Answer generation uses an 8,192-token context and up to 1,024 generated tokens. Azure uses the configured deployment with the planner response capped at 256 tokens.
+Local planning uses JSON mode, a 4,096-token context and up to 512 generated tokens for supervisor decisions or 256 for specialist actions. Answer generation uses an 8,192-token context and up to 1,024 generated tokens. Azure uses the configured deployment with the same supervisor and specialist response budgets.

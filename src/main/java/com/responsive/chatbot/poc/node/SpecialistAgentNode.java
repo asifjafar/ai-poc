@@ -7,8 +7,10 @@ import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.service.SpecialistAgent;
 import com.responsive.chatbot.poc.service.StructuredModelClient.InvalidOutputException;
+import com.responsive.chatbot.poc.tools.ParallelToolPlan;
 import com.responsive.chatbot.poc.tools.ToolNameGuardRail;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.bsc.langgraph4j.action.NodeAction;
 import org.slf4j.Logger;
@@ -33,6 +35,9 @@ public class SpecialistAgentNode implements NodeAction<SimpleState> {
     try {
       Map<String, Object> input = new HashMap<>(LlmAgentNode.planningContext(state));
       input.put("supervisorProposal", state.pendingTool());
+      if (!state.pendingBatch().isEmpty()) {
+        input.put("parallelAssignments", state.pendingBatch());
+      }
       input.put("allowedTools", domain.tools());
       String context = MAPPER.writeValueAsString(input);
       for (int attempt = 0; attempt < 2; attempt++) {
@@ -44,14 +49,15 @@ public class SpecialistAgentNode implements NodeAction<SimpleState> {
           continue;
         }
         if (call != null
-            && state.toolHistory().stream().noneMatch(step -> step.call().equals(call))
-            && state.toolHistory().size() < SimpleState.MAX_TOOL_CALLS) {
+            && (state.pendingBatch().isEmpty() || call.equals(state.pendingTool()))
+            && ParallelToolPlan.validate(state, List.of(call), 1).isEmpty()) {
           log.info("Specialist {} selected {}", domain.nodeName(), call.name());
           return Map.of(
               SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
         }
         context =
-            context + "\nReturn a permitted, non-repeated tool call with valid string arguments.";
+            context
+                + "\nReturn a permitted, non-repeated tool call with grounded arguments. If this is a parallel assignment, confirm your exact supervisor proposal.";
       }
     } catch (Exception e) {
       log.warn("Specialist {} failed to select a tool", domain.nodeName(), e);

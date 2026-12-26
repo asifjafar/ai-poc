@@ -25,9 +25,10 @@ public class StructuredModelClient {
   private final ChatClient client;
   private final boolean ollama;
 
-  /** Token budgets preserve the existing provider settings for structured calls. */
+  /** Token budgets cap structured calls by role. */
   public enum Budget {
     PLANNER(256),
+    SUPERVISOR(512),
     DECISION(256),
     ANSWER(1024);
 
@@ -77,7 +78,7 @@ public class StructuredModelClient {
   private ChatOptions options(Budget budget) {
     if (ollama) {
       var builder = OllamaChatOptions.builder().format("json").numPredict(budget.tokens);
-      if (budget == Budget.PLANNER) {
+      if (budget == Budget.PLANNER || budget == Budget.SUPERVISOR) {
         builder.numCtx(4096);
       }
       return builder.build();
