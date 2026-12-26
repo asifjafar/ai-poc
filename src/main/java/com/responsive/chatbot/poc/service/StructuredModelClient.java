@@ -24,13 +24,16 @@ public class StructuredModelClient {
   private static final ObjectMapper MAPPER = strictMapper();
   private final ChatClient client;
   private final boolean ollama;
+  private final ModelRouting routing;
 
   /** Token budgets cap structured calls by role. */
   public enum Budget {
     PLANNER(256),
     SUPERVISOR(512),
     DECISION(256),
-    ANSWER(1024);
+    SHORT_GENERATION(256),
+    ANSWER(1024),
+    VERIFICATION(1024);
 
     private final int tokens;
 
@@ -50,6 +53,7 @@ public class StructuredModelClient {
   public StructuredModelClient(ChatClient client, Environment environment) {
     this.client = client;
     this.ollama = "ollama".equals(environment.getProperty("spring.ai.model.chat"));
+    this.routing = new ModelRouting(environment);
   }
 
   /** Requests the schema derived from the response type and converts the returned entity. */
@@ -76,21 +80,33 @@ public class StructuredModelClient {
   }
 
   private ChatOptions options(Budget budget) {
+    ModelRouting.Role role =
+        switch (budget) {
+          case PLANNER, SUPERVISOR -> ModelRouting.Role.PLANNING;
+          case DECISION -> ModelRouting.Role.CLASSIFICATION;
+          case ANSWER, SHORT_GENERATION -> ModelRouting.Role.GENERATION;
+          case VERIFICATION -> ModelRouting.Role.VERIFICATION;
+        };
+    String model = routing.model(role);
+
     if (ollama) {
       var builder = OllamaChatOptions.builder().format("json").numPredict(budget.tokens);
+      if (model != null) builder.model(model);
       if (budget == Budget.PLANNER || budget == Budget.SUPERVISOR) {
         builder.numCtx(4096);
       }
       return builder.build();
     }
     // todo: Use an Azure deployment that supports JSON object mode.
-    return AzureOpenAiChatOptions.builder()
-        .maxTokens(budget.tokens)
-        .responseFormat(
-            AzureOpenAiResponseFormat.builder()
-                .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
-                .build())
-        .build();
+    var builder =
+        AzureOpenAiChatOptions.builder()
+            .maxTokens(budget.tokens)
+            .responseFormat(
+                AzureOpenAiResponseFormat.builder()
+                    .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                    .build());
+    if (model != null) builder.deploymentName(model);
+    return builder.build();
   }
 
   private static ObjectMapper strictMapper() {

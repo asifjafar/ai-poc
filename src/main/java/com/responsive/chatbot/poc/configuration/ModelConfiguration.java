@@ -4,10 +4,7 @@ import com.responsive.chatbot.poc.model.PlannerAction;
 import com.responsive.chatbot.poc.model.PlannerDecision;
 import com.responsive.chatbot.poc.observability.AiInteractionLoggingAdvisor;
 import com.responsive.chatbot.poc.observability.PocMetrics;
-import com.responsive.chatbot.poc.service.AgenticRagService;
-import com.responsive.chatbot.poc.service.MyAgent;
-import com.responsive.chatbot.poc.service.SpecialistAgent;
-import com.responsive.chatbot.poc.service.StructuredModelClient;
+import com.responsive.chatbot.poc.service.*;
 import com.responsive.chatbot.poc.service.StructuredModelClient.Budget;
 import com.responsive.chatbot.poc.service.StructuredModelClient.InvalidOutputException;
 import com.responsive.chatbot.poc.tools.*;
@@ -105,6 +102,7 @@ public class ModelConfiguration {
   public SimpleToolExecutor toolExecutor(
       AgenticRagService ragService,
       ChatClient languageModel,
+      ModelRouting routing,
       WebClient webClient,
       PocMetrics metrics) {
     return new SimpleToolExecutor(
@@ -113,7 +111,7 @@ public class ModelConfiguration {
             new LeavePolicyTool(ragService),
             new LegalDefinitionTool(ragService),
             new QuoteTool(webClient),
-            new GeneralChatTool(languageModel),
+            new GeneralChatTool(languageModel, routing),
             new UserTool(),
             new OrderDetailsTool()));
   }

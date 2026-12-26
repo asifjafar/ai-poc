@@ -307,7 +307,8 @@ public class AgenticRagService {
           do not claim to have accessed the actual source or provide a verified answer.
           Keep the document under 1200 characters. Return {"document":"hypothetical passage"}.
           """,
-              Map.of("question", state.question(), "collection", state.collection()));
+              Map.of("question", state.question(), "collection", state.collection()),
+              Budget.SHORT_GENERATION);
       String document = response.document();
       if (document == null
           || document.isBlank()
@@ -463,7 +464,8 @@ public class AgenticRagService {
                 "attemptedQueries",
                 state.attemptedQueries(),
                 "gap",
-                state.gap()));
+                state.gap()),
+            Budget.SHORT_GENERATION);
     String value = response.query();
     if (value == null || value.isBlank() || value.length() > MAX_QUERY_LENGTH) {
       throw new IllegalArgumentException("Invalid query rewrite");
@@ -555,7 +557,7 @@ public class AgenticRagService {
                   claims,
                   "evidence",
                   numberedEvidence(state)),
-              Budget.ANSWER);
+              Budget.VERIFICATION);
       List<ClaimVerdict> verdicts = response.verdicts();
       if (verdicts == null
           || verdicts.size() != claims.size()
