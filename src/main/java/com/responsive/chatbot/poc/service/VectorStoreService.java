@@ -2,6 +2,7 @@ package com.responsive.chatbot.poc.service;
 
 import com.responsive.chatbot.poc.configuration.RetrievalSettings;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common;
@@ -46,6 +47,7 @@ public class VectorStoreService {
   private final EmbeddingModel embeddingModel;
   private final PassageReranker reranker;
   private final RetrievalSettings settings;
+  private final PocMetrics metrics;
   private final ExecutorService denseWorkers;
   private final ExecutorService keywordWorkers;
   private final ExecutorService rerankWorkers;
@@ -63,11 +65,13 @@ public class VectorStoreService {
       QdrantClient qdrantClient,
       EmbeddingModel embeddingModel,
       PassageReranker reranker,
-      RetrievalSettings settings) {
+      RetrievalSettings settings,
+      PocMetrics metrics) {
     this.qdrantClient = qdrantClient;
     this.embeddingModel = embeddingModel;
     this.reranker = reranker;
     this.settings = settings;
+    this.metrics = metrics;
     this.denseWorkers = workers("dense-retrieval", settings.branchWorkers());
     this.keywordWorkers = workers("keyword-retrieval", settings.branchWorkers());
     this.rerankWorkers = workers("passage-rerank", settings.rerankWorkers());
@@ -75,6 +79,14 @@ public class VectorStoreService {
 
   /** Returns ranked passages with their original source metadata and retrieval scores. */
   public List<RetrievedChunk> searchVectorStore(String userInput, String collectionName) {
+    return metrics.measure(
+        "app.ai.retrieval.execution",
+        "hybrid",
+        () -> retrieve(userInput, collectionName),
+        result -> result.isEmpty() ? "empty" : "success");
+  }
+
+  private List<RetrievedChunk> retrieve(String userInput, String collectionName) {
     long started = System.nanoTime();
     long deadline = started + settings.branchTimeout().toNanos();
     Future<List<RetrievedChunk>> denseTask =
@@ -122,6 +134,9 @@ public class VectorStoreService {
           elapsed(rerankStarted),
           result.size(),
           collectionName);
+      metrics.count("app.ai.retrieval.passages", "dense", dense.size());
+      metrics.count("app.ai.retrieval.passages", "keyword", keyword.size());
+      metrics.count("app.ai.retrieval.passages", "returned", result.size());
       return result;
     } catch (InterruptedException e) {
       denseTask.cancel(true);
@@ -165,6 +180,7 @@ public class VectorStoreService {
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception e) {
+      metrics.event("app.ai.retrieval.fallbacks", "dense", "error");
       log.warn("Dense retrieval failed; continuing with keyword search", e);
       return List.of();
     }
@@ -177,6 +193,7 @@ public class VectorStoreService {
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception e) {
+      metrics.event("app.ai.retrieval.fallbacks", "keyword", "error");
       log.warn("Keyword retrieval failed; continuing with dense matches", e);
       return List.of();
     }
@@ -186,18 +203,21 @@ public class VectorStoreService {
     CachedIndex cache = indexes.computeIfAbsent(collectionName, ignored -> new CachedIndex());
     IndexSnapshot snapshot = cache.snapshot;
     if (fresh(snapshot)) {
+      metrics.event("app.ai.retrieval.index", "keyword", "hit");
       return snapshot.index();
     }
     cache.lock.lockInterruptibly();
     try {
       snapshot = cache.snapshot;
       if (fresh(snapshot)) {
+        metrics.event("app.ai.retrieval.index", "keyword", "hit");
         return snapshot.index();
       }
       long started = System.nanoTime();
       List<RetrievedChunk> chunks = loadKeywordCorpus(collectionName);
       Bm25Search index = Bm25Search.build(chunks);
       cache.snapshot = new IndexSnapshot(index, System.nanoTime());
+      metrics.event("app.ai.retrieval.index", "keyword", "built");
       log.info(
           "Built BM25 index for {} with {} passages in {} ms",
           collectionName,
@@ -270,6 +290,7 @@ public class VectorStoreService {
         }
       }
     } catch (ExecutionException e) {
+      metrics.event("app.ai.retrieval.fallbacks", "expansion", "error");
       log.warn("Cluster expansion failed; returning initial vector matches", e);
     }
   }
@@ -288,8 +309,20 @@ public class VectorStoreService {
   private <T> Future<T> submit(
       ExecutorService executor, Callable<T> task, T fallback, String stage) {
     try {
-      return executor.submit(task);
+      return executor.submit(
+          () -> {
+            var sample = metrics.start();
+            String outcome = "error";
+            try {
+              T result = task.call();
+              outcome = Thread.currentThread().isInterrupted() ? "interrupted" : "success";
+              return result;
+            } finally {
+              metrics.stop(sample, "app.ai.retrieval.stage", stage, outcome);
+            }
+          });
     } catch (RejectedExecutionException e) {
+      metrics.event("app.ai.retrieval.fallbacks", stage, "rejected");
       log.warn("Retrieval {} queue is full; using fallback", stage);
       return CompletableFuture.completedFuture(fallback);
     }
@@ -301,9 +334,11 @@ public class VectorStoreService {
       return task.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     } catch (TimeoutException e) {
       task.cancel(true);
+      metrics.event("app.ai.retrieval.fallbacks", stage, "timeout");
       log.warn("Retrieval {} timed out; using fallback", stage);
       return fallback;
     } catch (ExecutionException e) {
+      metrics.event("app.ai.retrieval.fallbacks", stage, "error");
       log.warn("Retrieval {} failed; using fallback", stage, e);
       return fallback;
     } catch (InterruptedException e) {

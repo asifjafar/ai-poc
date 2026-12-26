@@ -1,9 +1,11 @@
 package com.responsive.chatbot.poc.configuration;
 
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import com.responsive.chatbot.poc.service.AgenticRagService;
 import com.responsive.chatbot.poc.service.MyAgent;
 import com.responsive.chatbot.poc.service.SpecialistAgent;
 import com.responsive.chatbot.poc.tools.*;
+import io.micrometer.observation.ObservationRegistry;
 import java.util.Comparator;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
@@ -25,8 +27,8 @@ public class ModelConfiguration {
 
   /** Creates a Spring AI chat client from the chat model selected by application configuration. */
   @Bean
-  public ChatClient modelClient(ChatModel model) {
-    return ChatClient.create(model);
+  public ChatClient modelClient(ChatModel model, ObservationRegistry registry) {
+    return ChatClient.create(model, registry);
   }
 
   /**
@@ -107,8 +109,12 @@ public class ModelConfiguration {
   /** Registers the six application tools with the executor used by the graph. */
   @Bean
   public SimpleToolExecutor toolExecutor(
-      AgenticRagService ragService, ChatClient languageModel, WebClient webClient) {
+      AgenticRagService ragService,
+      ChatClient languageModel,
+      WebClient webClient,
+      PocMetrics metrics) {
     return new SimpleToolExecutor(
+        metrics,
         List.of(
             new LeavePolicyTool(ragService),
             new LegalDefinitionTool(ragService),
