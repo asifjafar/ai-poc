@@ -1,5 +1,6 @@
 package com.responsive.chatbot.poc.configuration;
 
+import com.responsive.chatbot.poc.observability.AiInteractionLoggingAdvisor;
 import com.responsive.chatbot.poc.observability.PocMetrics;
 import com.responsive.chatbot.poc.service.AgenticRagService;
 import com.responsive.chatbot.poc.service.MyAgent;
@@ -31,7 +32,10 @@ public class ModelConfiguration {
   public ChatClient modelClient(ChatModel model, ObservationRegistry registry) {
     // todo: Enable the azure Spring profile to inject the Azure OpenAI chat model.
     // Supply the endpoint, API key and deployment name through application-azure.properties.
-    return ChatClient.create(model, registry);
+    return ChatClient.create(model, registry)
+        .mutate()
+        .defaultAdvisors(new AiInteractionLoggingAdvisor())
+        .build();
   }
 
   /**
