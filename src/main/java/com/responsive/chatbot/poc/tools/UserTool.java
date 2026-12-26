@@ -4,8 +4,8 @@ import static com.responsive.chatbot.poc.constants.AppConstant.generateUserMap;
 
 import com.responsive.chatbot.poc.model.ToolMetadata;
 import com.responsive.chatbot.poc.model.ToolResult;
-import dev.langchain4j.agent.tool.Tool;
 import java.util.Map;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -62,8 +62,8 @@ public class UserTool implements ToolDefinition {
   }
 
   /** Resolves a sample username to its user ID or returns a missing-user result. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public ToolResult searchUserId(String memoryId, String username) {
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult searchUserId(String username) {
     String userId = generateUserMap().get(username);
     return userId == null ? ToolResult.notFound("User not found.") : ToolResult.userFound(userId);
   }

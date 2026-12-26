@@ -2,10 +2,11 @@ package com.responsive.chatbot.poc.tools;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.POLICY_COLLECTION;
 
+import com.responsive.chatbot.poc.model.ToolResult;
 import com.responsive.chatbot.poc.service.VectorStoreService;
-import dev.langchain4j.agent.tool.Tool;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -43,11 +44,11 @@ public class LeavePolicyTool implements ToolDefinition {
   }
 
   /** Retrieves leave-policy passages and generates an answer using the retrieved context. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public String search(String memoryId, String query) {
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult search(String query) {
     List<String> matchedChunks = vectorStoreService.searchVectorStore(query, POLICY_COLLECTION);
     if (matchedChunks.isEmpty()) {
-      return "No document passages could be retrieved for this question.";
+      return ToolResult.notFound("No document passages could be retrieved for this question.");
     }
     String context = String.join("\n", matchedChunks);
     String engineeredPrompt =
@@ -64,7 +65,7 @@ public class LeavePolicyTool implements ToolDefinition {
     """
             .formatted(context, query);
 
-    return languageModel.prompt().user(engineeredPrompt).call().content();
+    return ToolResult.success(languageModel.prompt().user(engineeredPrompt).call().content());
   }
 
   /** {@inheritDoc} */

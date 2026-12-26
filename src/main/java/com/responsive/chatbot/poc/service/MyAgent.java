@@ -1,9 +1,8 @@
 package com.responsive.chatbot.poc.service;
 
-import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.service.UserMessage;
+import org.springframework.ai.chat.messages.AssistantMessage;
 
 public interface MyAgent {
-  /** Submits the planner context and returns the model response for the next action. */
-  AiMessage chat(@UserMessage String userInput);
+  /** Returns the planner response for the supplied graph context. */
+  AssistantMessage chat(String userInput);
 }

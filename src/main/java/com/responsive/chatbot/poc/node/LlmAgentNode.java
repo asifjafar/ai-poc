@@ -41,7 +41,7 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
 
   private Map<String, Object> decide(SimpleState state, String input, boolean allowCorrection)
       throws Exception {
-    JsonNode response = MAPPER.readTree(chatAgent.chat(input).text());
+    JsonNode response = MAPPER.readTree(chatAgent.chat(input).getText());
     if ("finish".equals(response.path("tool_call").asText())) {
       return finish(state, response.path("arguments").path("steps"));
     }

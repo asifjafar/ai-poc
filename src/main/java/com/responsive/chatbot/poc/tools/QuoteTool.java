@@ -1,7 +1,8 @@
 package com.responsive.chatbot.poc.tools;
 
 import com.responsive.chatbot.poc.model.QuoteResponse;
-import dev.langchain4j.agent.tool.Tool;
+import com.responsive.chatbot.poc.model.ToolResult;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -30,10 +31,10 @@ public class QuoteTool implements ToolDefinition {
   }
 
   /** Fetches a motivational quote from the configured quote service. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public Object execute(String memoryId, String arg) {
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult execute() {
     QuoteResponse quote = getQuoteOfTheDay();
-    return quote.getQ() + " — " + quote.getA();
+    return ToolResult.success(quote.getQ() + " — " + quote.getA());
   }
 
   private QuoteResponse getQuoteOfTheDay() {

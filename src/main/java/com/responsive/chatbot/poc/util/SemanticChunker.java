@@ -1,7 +1,5 @@
 package com.responsive.chatbot.poc.util;
 
-import dev.langchain4j.data.embedding.Embedding;
-import dev.langchain4j.data.segment.TextSegment;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -38,13 +36,13 @@ public class SemanticChunker {
       return List.of();
     }
 
-    List<Embedding> embeddings = embed(sentences);
+    List<float[]> embeddings = embed(sentences);
     List<String> chunks = new ArrayList<>();
     StringBuilder current = new StringBuilder(sentences.getFirst());
     int sentenceCount = 1;
     for (int i = 1; i < sentences.size(); i++) {
       String next = sentences.get(i);
-      double similarity = cosine(embeddings.get(i - 1).vector(), embeddings.get(i).vector());
+      double similarity = cosine(embeddings.get(i - 1), embeddings.get(i));
       if (similarity < MIN_SIMILARITY
           || sentenceCount >= MAX_SENTENCES
           || current.length() + next.length() + 1 > MAX_CHARS) {
@@ -62,17 +60,11 @@ public class SemanticChunker {
     return chunks;
   }
 
-  List<Embedding> embed(List<String> texts) {
-    List<Embedding> embeddings = new ArrayList<>();
+  List<float[]> embed(List<String> texts) {
+    List<float[]> embeddings = new ArrayList<>();
     for (int i = 0; i < texts.size(); i += BATCH_SIZE) {
-      List<TextSegment> segments =
-          texts.subList(i, Math.min(i + BATCH_SIZE, texts.size())).stream()
-              .map(TextSegment::from)
-              .toList();
-      List<Embedding> batch =
-          embeddingModel.embed(segments.stream().map(TextSegment::text).toList()).stream()
-              .map(Embedding::from)
-              .toList();
+      List<String> segments = texts.subList(i, Math.min(i + BATCH_SIZE, texts.size()));
+      List<float[]> batch = embeddingModel.embed(segments);
       if (batch.size() != segments.size()) {
         throw new IllegalStateException("Embedding count does not match input count");
       }

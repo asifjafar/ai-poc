@@ -2,10 +2,11 @@ package com.responsive.chatbot.poc.tools;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.CLAUSE_COLLECTION;
 
+import com.responsive.chatbot.poc.model.ToolResult;
 import com.responsive.chatbot.poc.service.VectorStoreService;
-import dev.langchain4j.agent.tool.Tool;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -44,11 +45,11 @@ public class LegalDefinitionTool implements ToolDefinition {
   }
 
   /** Retrieves legal passages and generates an answer grounded in the retrieved context. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public String search(String memoryId, String query) {
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult search(String query) {
     List<String> matchedChunks = vectorStoreService.searchVectorStore(query, CLAUSE_COLLECTION);
     if (matchedChunks.isEmpty()) {
-      return "No document passages could be retrieved for this question.";
+      return ToolResult.notFound("No document passages could be retrieved for this question.");
     }
     String context = String.join("\n", matchedChunks);
     String engineeredPrompt =
@@ -66,7 +67,7 @@ public class LegalDefinitionTool implements ToolDefinition {
                 %s
                 """
             .formatted(context, query);
-    return languageModel.prompt().user(engineeredPrompt).call().content();
+    return ToolResult.success(languageModel.prompt().user(engineeredPrompt).call().content());
   }
 
   /** {@inheritDoc} */

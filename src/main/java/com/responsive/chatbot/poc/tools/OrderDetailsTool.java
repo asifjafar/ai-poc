@@ -4,8 +4,8 @@ import static com.responsive.chatbot.poc.constants.AppConstant.generateDummyOrde
 
 import com.responsive.chatbot.poc.model.ToolMetadata;
 import com.responsive.chatbot.poc.model.ToolResult;
-import dev.langchain4j.agent.tool.Tool;
 import java.util.Map;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -61,8 +61,8 @@ public class OrderDetailsTool implements ToolDefinition {
   }
 
   /** Finds the latest sample order for a user ID and reports when no order exists. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public ToolResult getOrderDetails(String memoryId, String userId) {
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult getOrderDetails(String userId) {
     return generateDummyOrders().stream()
         .filter(x -> x.getUserId().equals(userId))
         .reduce((first, last) -> last)
