@@ -2,6 +2,9 @@ package com.responsive.chatbot.poc.util;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.*;
 
+import com.responsive.chatbot.poc.configuration.RetrievalSettings;
+import com.responsive.chatbot.poc.service.DocumentProcessingStatus;
+import com.responsive.chatbot.poc.service.DocumentProcessingStatus.Stage;
 import com.responsive.chatbot.poc.service.RagSemanticCache;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
@@ -10,7 +13,6 @@ import io.qdrant.client.VectorsFactory;
 import io.qdrant.client.grpc.Collections;
 import io.qdrant.client.grpc.JsonWithInt;
 import io.qdrant.client.grpc.Points;
-import jakarta.annotation.PostConstruct;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -20,6 +22,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 import org.tribuo.DataSource;
@@ -37,7 +41,7 @@ import org.tribuo.math.neighbour.bruteforce.NeighboursBruteForceFactory;
 import org.tribuo.provenance.SimpleDataSourceProvenance;
 
 @Service
-public class DocumentUtil {
+public class DocumentUtil implements ApplicationRunner {
   private static final Logger log = LoggerFactory.getLogger(DocumentUtil.class);
 
   record SourceChunk(String text, String source, Integer pageNumber) {}
@@ -47,43 +51,91 @@ public class DocumentUtil {
   private final QdrantClient qdrantClient;
   private final SemanticChunker chunker;
   private final RagSemanticCache cache;
+  private final DocumentProcessingStatus processing;
+  private final RetrievalSettings retrievalSettings;
 
   /** Initializes document ingestion with Qdrant and the semantic chunker. */
-  public DocumentUtil(QdrantClient qdrantClient, SemanticChunker chunker, RagSemanticCache cache) {
+  public DocumentUtil(
+      QdrantClient qdrantClient,
+      SemanticChunker chunker,
+      RagSemanticCache cache,
+      DocumentProcessingStatus processing,
+      RetrievalSettings retrievalSettings) {
     this.qdrantClient = qdrantClient;
     this.chunker = chunker;
     this.cache = cache;
+    this.processing = processing;
+    this.retrievalSettings = retrievalSettings;
   }
 
-  /**
-   * Indexes bundled documents into their Qdrant collections when those collections need population.
-   */
-  @PostConstruct
-  public void uploadFileToStore() throws IOException, ExecutionException, InterruptedException {
-    if (!collectionPopulated(CLAUSE_COLLECTION)) {
-      List<SourceChunk> chunks = new ArrayList<>();
-      for (var page : PDFUtil.extractPages(CLAUSE_PDF)) {
-        for (String text : chunker.chunk(page.text())) {
-          chunks.add(new SourceChunk(text, CLAUSE_PDF, page.pageNumber()));
-        }
-      }
-      ingest(chunks, CLAUSE_COLLECTION);
-    }
-    if (!collectionPopulated(POLICY_COLLECTION)) {
-      try (var input = new ClassPathResource(LEAVE_POLICY_TEXT).getInputStream()) {
-        List<SourceChunk> chunks =
-            chunker.chunk(new String(input.readAllBytes(), StandardCharsets.UTF_8)).stream()
-                .map(text -> new SourceChunk(text, LEAVE_POLICY_TEXT, null))
-                .toList();
-        ingest(chunks, POLICY_COLLECTION);
-      }
+  /** Runs ingestion after the web listener is available and keeps the status API up on failure. */
+  @Override
+  public void run(ApplicationArguments args) {
+    try {
+      uploadFileToStore();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      log.error("Document initialization interrupted; application APIs remain unavailable", e);
+    } catch (Exception e) {
+      log.error("Document initialization failed; application APIs remain unavailable", e);
     }
   }
 
-  private boolean collectionPopulated(String collectionName)
+  /** Indexes bundled documents if necessary and publishes progress throughout initialization. */
+  public synchronized void uploadFileToStore()
+      throws IOException, ExecutionException, InterruptedException {
+    processing.start(2);
+    try {
+      processDocument(CLAUSE_PDF, CLAUSE_COLLECTION, true);
+      processDocument(LEAVE_POLICY_TEXT, POLICY_COLLECTION, false);
+      processing.ready();
+    } catch (IOException | ExecutionException | InterruptedException | RuntimeException e) {
+      processing.failed();
+      throw e;
+    }
+  }
+
+  private void processDocument(String document, String collection, boolean pdf)
+      throws IOException, ExecutionException, InterruptedException {
+    processing.beginDocument(document, collection);
+    long existing = collectionCount(collection);
+    if (existing > 0) {
+      processing.completeDocument(true, existing);
+      return;
+    }
+    processing.stage(Stage.PARSING, pdf ? 0 : 1);
+    List<PDFUtil.PageText> pages;
+    if (pdf) {
+      pages = PDFUtil.extractPages(document, processing::progress);
+    } else {
+      try (var input = new ClassPathResource(document).getInputStream()) {
+        pages =
+            List.of(
+                new PDFUtil.PageText(1, new String(input.readAllBytes(), StandardCharsets.UTF_8)));
+      }
+      processing.progress(1, 1);
+    }
+    processing.stage(Stage.SEMANTIC_CHUNKING, pages.size());
+    List<SourceChunk> chunks = new ArrayList<>();
+    for (int i = 0; i < pages.size(); i++) {
+      var page = pages.get(i);
+      for (String text : chunker.chunk(page.text())) {
+        chunks.add(new SourceChunk(text, document, pdf ? page.pageNumber() : null));
+      }
+      processing.progress(i + 1, pages.size());
+    }
+    log.info("Document {} produced {} semantic chunks", document, chunks.size());
+    ingest(chunks, collection);
+    processing.completeDocument(false, chunks.size());
+  }
+
+  private long collectionCount(String collectionName)
       throws ExecutionException, InterruptedException {
-    return qdrantClient.collectionExistsAsync(collectionName).get()
-        && qdrantClient.countAsync(collectionName).get() > 0;
+    return qdrantClient
+            .collectionExistsAsync(collectionName, retrievalSettings.qdrantTimeout())
+            .get()
+        ? qdrantClient.countAsync(collectionName, retrievalSettings.qdrantTimeout()).get()
+        : 0;
   }
 
   private void ingest(List<SourceChunk> chunks, String collectionName)
@@ -91,7 +143,12 @@ public class DocumentUtil {
     if (chunks.isEmpty()) {
       throw new IllegalStateException("No text to index for " + collectionName);
     }
-    List<float[]> embeddings = chunker.embed(chunks.stream().map(SourceChunk::text).toList());
+    processing.stage(Stage.EMBEDDING, chunks.size());
+    List<float[]> embeddings =
+        chunker.embed(
+            chunks.stream().map(SourceChunk::text).toList(),
+            completed -> processing.progress(completed, chunks.size()));
+    processing.stage(Stage.CLUSTERING, chunks.size());
     List<Example<ClusterID>> examples = new ArrayList<>();
 
     for (float[] vector : embeddings) {
@@ -113,19 +170,33 @@ public class DocumentUtil {
       examples.add(example);
     }
 
+    long classificationStarted = System.nanoTime();
+    log.info(
+        "Starting HDBSCAN classification for {} chunks in {}", examples.size(), collectionName);
     // HDBSCAN needs enough points to estimate density. Label 0 represents noise.
     List<Integer> labels =
         examples.size() < 3
             ? java.util.Collections.nCopies(examples.size(), 0)
             : getModel(examples).getClusterLabels();
+    long clusterCount = labels.stream().filter(label -> label > 0).distinct().count();
+    long noiseCount = labels.stream().filter(label -> label == 0).count();
+    log.info(
+        "HDBSCAN classification completed for {} in {} ms: {} clusters, {} noise chunks",
+        collectionName,
+        (System.nanoTime() - classificationStarted) / 1_000_000,
+        clusterCount,
+        noiseCount);
     List<ClusteredSegment> clusteredSegments = new ArrayList<>();
     for (int i = 0; i < chunks.size(); i++) {
       clusteredSegments.add(
           new ClusteredSegment(i + 1L, chunks.get(i), embeddings.get(i), labels.get(i)));
     }
+    processing.progress(chunks.size(), chunks.size());
+    processing.stage(Stage.INDEXING, chunks.size());
     cache.beginCollectionUpdate(collectionName);
     try {
       uploadSegmentsToQdrant(clusteredSegments, collectionName);
+      processing.progress(chunks.size(), chunks.size());
     } finally {
       cache.endCollectionUpdate(collectionName);
     }

@@ -213,11 +213,20 @@ public class AgenticRagService {
   }
 
   private Map<String, Object> classify(RagState state) {
-    return metrics.measure(
-        "app.ai.rag.stage",
-        "classify",
-        () -> selectStrategy(state.question()),
-        updates -> updates.get(STRATEGY).toString());
+    long started = System.nanoTime();
+    log.info("RAG query classification started for collection {}", state.collection());
+    var decision =
+        metrics.measure(
+            "app.ai.rag.stage",
+            "classify",
+            () -> selectStrategy(state.question()),
+            updates -> updates.get(STRATEGY).toString());
+    log.info(
+        "RAG query classification completed for collection {} in {} ms: {}",
+        state.collection(),
+        (System.nanoTime() - started) / 1_000_000,
+        decision.get(STRATEGY));
+    return decision;
   }
 
   private Map<String, Object> selectStrategy(String question) {

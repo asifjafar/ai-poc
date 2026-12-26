@@ -6,6 +6,22 @@ A Java 21 and Spring Boot API that routes natural-language questions to six tool
 
 [Follow the order lookup](#follow-the-order-lookup) · [Explore the graph](#how-the-graph-works) · [Run locally](#run-locally) · [Review limitations](#prototype-boundaries)
 
+## Document initialization and readiness
+
+After the HTTP listener starts, the startup runner checks the bundled legal PDF and leave-policy collections in Qdrant. Existing populated collections are reused. If indexing is required, ingestion logs report the document and current stage, PDF page parsing, sentence and semantic chunk embedding, HDBSCAN clustering/classification with elapsed time and cluster counts, and Qdrant indexing progress. RAG query classification also logs the selected strategy and elapsed time.
+
+Poll the document status endpoint while the application initializes:
+
+```bash
+curl http://localhost:8080/api/v1/status
+```
+
+The response includes `status` (`PROCESSING`, `READY`, or `FAILED`), the current `stage`, `document`, `collection`, completed and total document counts, and `processed`/`total` stage units. During parsing and chunking the units are pages; during embedding, classification and indexing they are chunks. The status endpoint remains accessible during initialization and failure.
+
+Until both documents are ready, the chat, SSE and workflow APIs return HTTP `503 Service Unavailable`. During processing, responses include `Retry-After: 15` and the same status payload with the message “Document parsing and classification is in progress. Please try again later.” Once both collections are ready, requests proceed through the existing graph. If initialization fails, the application remains available for status inspection and rejects application requests; the logs contain the failure details. Resolve the startup error and restart the application.
+
+The readiness health group at `http://localhost:9090/actuator/health/readiness` stays unavailable until application readiness, document processing and Qdrant health checks all pass. The liveness probe is independent of ingestion progress.
+
 ## Follow the order lookup
 
 Send a question to `POST /api/v1/chat` with this JSON body.
@@ -446,7 +462,7 @@ sh ./mvnw compile
 sh ./mvnw spring-boot:run
 ```
 
-The app needs Qdrant on gRPC port `6334` and Ollama at startup, even for the order example. Allow time for the first document ingestion. Run from the source checkout because the loaders read classpath resources as files.
+The app needs Qdrant on gRPC port `6334` and Ollama at startup, even for the order example. Allow time for the first document ingestion and use `/api/v1/status` to monitor readiness. Run from the source checkout because the loaders read classpath resources as files.
 
 Once Spring Boot starts, try the order lookup in another terminal.
 
@@ -464,7 +480,9 @@ Spring Boot Actuator exposes management endpoints on a separate loopback-only po
 
 | Endpoint | Purpose |
 | --- | --- |
-| [Health](http://localhost:9090/actuator/health) | Application and Qdrant status |
+| [Health](http://localhost:9090/actuator/health) | Application, document processing and Qdrant status |
+| [Readiness](http://localhost:9090/actuator/health/readiness) | Accepts traffic only after document initialization and Qdrant health |
+| [Liveness](http://localhost:9090/actuator/health/liveness) | Application liveness independent of ingestion |
 | [Metrics](http://localhost:9090/actuator/metrics) | Available Micrometer metric names |
 | [Prometheus](http://localhost:9090/actuator/prometheus) | Prometheus exposition |
 | [Info](http://localhost:9090/actuator/info) | Application information |
