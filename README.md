@@ -304,7 +304,20 @@ Spring AI handles planning, passage reranking, answer generation and embeddings.
 
 Run with JDK 21 using `sh ./mvnw spring-boot:run`. Local services must be available at Ollama port 11434 and Qdrant gRPC port 6334.
 
-To use Azure OpenAI for chat, set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_DEPLOYMENT`, then activate `SPRING_PROFILES_ACTIVE=azure`. Planning, reranking and answer generation will use that deployment. Embeddings continue through local nomic-embed-text so existing collections remain compatible. Azure requires a deployed chat model and valid credentials.
+To switch chat inference to an Azure OpenAI deployment in Microsoft Foundry, use the existing [azure profile](src/main/resources/application-azure.properties). The TODO markers identify the settings you need to supply.
+
+```bash
+export AZURE_OPENAI_ENDPOINT='https://your-resource.openai.azure.com'
+export AZURE_OPENAI_DEPLOYMENT='your-chat-deployment-name'
+# Set AZURE_OPENAI_API_KEY securely in the environment.
+SPRING_PROFILES_ACTIVE=azure sh ./mvnw spring-boot:run
+```
+
+Use the resource endpoint and deployment name shown in Foundry for an Azure OpenAI chat deployment. Choose a deployment that supports JSON mode and the configured temperature and token limits. Planning, specialist agents, reranking, relevance grading, rewriting and answer generation will use that deployment. JSON-producing calls use Azure's JSON object response format. Normal chat remains free-text.
+
+Embeddings continue through local nomic-embed-text so existing collections remain compatible. To eliminate the local Ollama dependency entirely, configure a separate Azure embedding deployment, switch the embedding provider, and rebuild the vector collections under new names. Vectors from different embedding models must not be mixed even if their dimensions match.
+
+See [Microsoft Foundry JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode).
 
 Dependencies upgraded in this migration include Spring Boot 3.5.16, Spring AI 1.1.8, LangGraph4j 1.9.15, Qdrant Java client 1.21.0 and PDFBox 2.0.37. The build retains Java 21 and the Spring Boot 3.5 compatibility line.
 

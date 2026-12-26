@@ -8,13 +8,14 @@ import com.responsive.chatbot.poc.tools.*;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.Comparator;
 import java.util.List;
+import org.springframework.ai.azure.openai.AzureOpenAiChatOptions;
+import org.springframework.ai.azure.openai.AzureOpenAiResponseFormat;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.ChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -28,6 +29,8 @@ public class ModelConfiguration {
   /** Creates a Spring AI chat client from the chat model selected by application configuration. */
   @Bean
   public ChatClient modelClient(ChatModel model, ObservationRegistry registry) {
+    // todo: Enable the azure Spring profile to inject the Azure OpenAI chat model.
+    // Supply the endpoint, API key and deployment name through application-azure.properties.
     return ChatClient.create(model, registry);
   }
 
@@ -52,7 +55,13 @@ public class ModelConfiguration {
                                 .numPredict(256)
                                 .numCtx(4096)
                                 .build()
-                            : ChatOptions.builder().maxTokens(256).build())
+                            : AzureOpenAiChatOptions.builder()
+                                .maxTokens(256)
+                                .responseFormat(
+                                    AzureOpenAiResponseFormat.builder()
+                                        .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                                        .build())
+                                .build())
                     .system(buildRouterPrompt(context))
                     .user(prompt)
                     .call()
@@ -91,7 +100,13 @@ public class ModelConfiguration {
       var options =
           "ollama".equals(environment.getProperty("spring.ai.model.chat"))
               ? OllamaChatOptions.builder().format("json").numPredict(256).numCtx(4096).build()
-              : ChatOptions.builder().maxTokens(256).build();
+              : AzureOpenAiChatOptions.builder()
+                  .maxTokens(256)
+                  .responseFormat(
+                      AzureOpenAiResponseFormat.builder()
+                          .type(AzureOpenAiResponseFormat.Type.JSON_OBJECT)
+                          .build())
+                  .build();
       return new AssistantMessage(
           client.prompt().options(options).system(system.toString()).user(input).call().content());
     };
