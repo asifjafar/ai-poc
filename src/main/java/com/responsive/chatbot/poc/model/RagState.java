@@ -20,6 +20,9 @@ public class RagState extends AgentState {
   public static final String GAP = "gap";
   public static final String DECISION = "decision";
   public static final String RESULT = "result";
+  public static final String DRAFT = "draft";
+  public static final String GENERATION_ATTEMPTS = "generationAttempts";
+  public static final String FEEDBACK = "feedback";
 
   public enum Strategy {
     DENSE,
@@ -29,6 +32,7 @@ public class RagState extends AgentState {
 
   public enum Decision {
     GENERATE,
+    VERIFY,
     ESCALATE,
     REWRITE,
     STOP
@@ -47,7 +51,10 @@ public class RagState extends AgentState {
           Map.entry(EVIDENCE, Channels.base((prev, next) -> next)),
           Map.entry(GAP, Channels.base((prev, next) -> next)),
           Map.entry(DECISION, Channels.base((prev, next) -> next)),
-          Map.entry(RESULT, Channels.base((prev, next) -> next)));
+          Map.entry(RESULT, Channels.base((prev, next) -> next)),
+          Map.entry(DRAFT, Channels.base((prev, next) -> next)),
+          Map.entry(GENERATION_ATTEMPTS, Channels.base((prev, next) -> next)),
+          Map.entry(FEEDBACK, Channels.base((prev, next) -> next)));
 
   /** Creates the nested graph state from its channel values. */
   public RagState(Map<String, Object> values) {
@@ -104,12 +111,27 @@ public class RagState extends AgentState {
     return this.<String>value(GAP).orElse("");
   }
 
-  /** Returns the routing decision after evaluation or rewriting. */
+  /** Returns the draft claims awaiting grounding verification. */
+  public List<CitedClaim> draft() {
+    return this.<List<CitedClaim>>value(DRAFT).orElse(List.of());
+  }
+
+  /** Returns the number of answer generation attempts in the current retrieval round. */
+  public int generationAttempts() {
+    return this.<Integer>value(GENERATION_ATTEMPTS).orElse(0);
+  }
+
+  /** Returns reviewer feedback used during regeneration. */
+  public String feedback() {
+    return this.<String>value(FEEDBACK).orElse("");
+  }
+
+  /** Returns the routing decision after evaluation, generation, verification or rewriting. */
   public Decision decision() {
     return this.<Decision>value(DECISION).orElseThrow();
   }
 
-  /** Returns the terminal result produced by answer generation or abstention. */
+  /** Returns the terminal result produced by grounding verification or abstention. */
   public ToolResult result() {
     return this.<ToolResult>value(RESULT).orElseThrow();
   }
