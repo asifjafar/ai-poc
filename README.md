@@ -95,6 +95,38 @@ The checkpointed workflow API accepts the same optional conversation header at c
 
 This local prototype treats UUIDs as capability identifiers. Keep them private. The memory repository and workflow locks are intended for a single application instance. Workflow checkpoints and conversation files are separate stores, so an application failure between saving the terminal checkpoint and the conversation turn can leave the final exchange absent from conversation memory.
 
+## Streaming chat with Server-Sent Events (SSE)
+
+Use `POST /api/v1/chat/stream` to receive live LangGraph4j progress followed by the terminal answer. The request body and optional `X-Conversation-Id` header are the same as the plain-text chat endpoint. The response is `text/event-stream` and includes the conversation ID header.
+
+```bash
+curl -N -i -H 'Accept: text/event-stream' \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"What did Alice order?"}' \
+  http://localhost:8080/api/v1/chat/stream
+```
+
+| SSE event | JSON data |
+| --- | --- |
+| `started` | `conversationId`, identifying the conversation |
+| `progress` | Completed graph node, graph status and `completedToolCalls` |
+| `answer` | Final `response`, `status` and `completedToolCalls` |
+| `error` | User-facing message and graph status when available |
+
+The server sends `:keep-alive` SSE comments during long model calls. An `answer` or `error` event closes the stream. A timeout or disconnect closes an incomplete stream without an answer. Invalid requests receive HTTP 400, and excess concurrent streams receive HTTP 503 before SSE begins. A client should distinguish an unfinished stream from a completed answer and avoid automatically replaying requests.
+
+[ChatStreamingService](src/main/java/com/responsive/chatbot/poc/service/ChatStreamingService.java) uses Spring MVC `SseEmitter` and a bounded pool of workers to consume the existing `CompiledGraph.stream(...)` output. Each event exposes only the node's progress metadata, while the final selected tool output (including verified RAG citations) is delivered intact as an answer event. Model tokens and intermediate drafts are buffered inside their respective nodes until the graph can select a terminal response. The ordinary chat and human-approval endpoints remain available.
+
+The streaming and ordinary chat paths share the same session lock and completed-turn memory persistence. Disconnects or timeouts request cancellation of the active graph and interrupt its worker, including a worker waiting for the conversation lock. In-flight provider calls may take time to stop. A completed graph may already have persisted its answer when the connection closes.
+
+| Setting | Default |
+| --- | --- |
+| `app.streaming.max-connections` | `4` |
+| `app.streaming.timeout` | `10m` |
+| `app.streaming.heartbeat-interval` | `15s` |
+
+For browser clients, use `fetch()` with a POST request and read the response body incrementally using an SSE parser. The built-in `EventSource` API only supports GET. Save the conversation ID from the `started` event or the response header for subsequent turns. See [LangGraph4j streaming](https://langgraph4j.github.io/langgraph4j/1.9/core/core-library/) and [Spring MVC asynchronous requests](https://docs.spring.io/spring-framework/reference/6.2/web/webmvc/mvc-ann-async.html).
+
 ## Checkpointed workflows and human approval
 
 The normal `POST /api/v1/chat` endpoint remains available. Use the workflow API to review each tool invocation before it runs.
@@ -331,6 +363,7 @@ Application-specific metric families:
 | `app.ai.graph.execution` | Synchronous graph duration and outcome |
 | `app.ai.agent.execution` | Supervisor and specialist planning duration and outcome |
 | `app.ai.tool.execution` | Tool execution duration and structured outcome |
+| `app.ai.streaming.connections` | Chat stream completion, failure, timeout, disconnect, cancellation, shutdown and capacity rejection counts |
 | `app.ai.graph.tool.calls` | Number of completed tool calls per terminal graph or workflow |
 | `app.ai.workflow.execution` | Start/resume duration and resulting status |
 | `app.ai.workflow.decisions` | Approved/rejected human decisions |
