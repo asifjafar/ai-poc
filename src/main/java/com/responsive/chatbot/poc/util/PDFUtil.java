@@ -1,6 +1,7 @@
 package com.responsive.chatbot.poc.util;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import opennlp.tools.sentdetect.SentenceDetectorME;
@@ -16,35 +17,33 @@ import org.springframework.stereotype.Service;
 public class PDFUtil {
   private static final Logger log = LoggerFactory.getLogger(PDFUtil.class);
 
+  /** Text extracted from a physical PDF page, numbered from one. */
+  public record PageText(int pageNumber, String text) {}
+
   /** Extracts text from every page of a classpath PDF in document order. */
   public static String extractText(String pdfFilePath) {
+    return String.join("\n", extractPages(pdfFilePath).stream().map(PageText::text).toList());
+  }
+
+  /** Extracts each physical PDF page separately so chunks can retain accurate page metadata. */
+  public static List<PageText> extractPages(String pdfFilePath) {
     ClassPathResource resource = new ClassPathResource(pdfFilePath);
-    if (!resource.exists()) {
-      throw new RuntimeException("File does not exists");
-    }
-    StringBuilder builder = new StringBuilder();
-    try (PDDocument document = PDDocument.load(resource.getFile())) {
+    try (var input = resource.getInputStream();
+        PDDocument document = PDDocument.load(input)) {
       if (document.isEncrypted()) {
         throw new IOException("Encrypted PDFs are not supported.");
       }
-
-      int totalPages = document.getNumberOfPages();
-      log.info("Total pages: " + totalPages);
-
+      List<PageText> pages = new ArrayList<>();
       PDFTextStripper stripper = new PDFTextStripper();
-      for (int i = 1; i <= totalPages; i++) {
-        stripper.setStartPage(i);
-        stripper.setEndPage(i);
-        String text = stripper.getText(document);
-        builder.append(text).append("\n");
-
-        if (i % 10 == 0) {
-          log.info("Processed page " + i);
-        }
+      for (int page = 1; page <= document.getNumberOfPages(); page++) {
+        stripper.setStartPage(page);
+        stripper.setEndPage(page);
+        pages.add(new PageText(page, stripper.getText(document)));
       }
-      return builder.toString();
+      log.info("Extracted {} pages from {}", pages.size(), pdfFilePath);
+      return List.copyOf(pages);
     } catch (IOException e) {
-      throw new RuntimeException("Failed to extract text from PDF: " + e.getMessage(), e);
+      throw new IllegalStateException("Failed to extract text from PDF: " + pdfFilePath, e);
     }
   }
 

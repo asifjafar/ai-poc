@@ -1,5 +1,6 @@
 package com.responsive.chatbot.poc.service;
 
+import com.responsive.chatbot.poc.model.RetrievedChunk;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common;
@@ -32,7 +33,7 @@ public class VectorStoreService {
   private final EmbeddingModel embeddingModel;
   private final PassageReranker reranker;
 
-  /** Initializes retrieval with the Qdrant client, embedding model and passage reranker. */
+  /** Initializes retrieval with Qdrant, the embedding model and passage reranker. */
   public VectorStoreService(
       QdrantClient qdrantClient, EmbeddingModel embeddingModel, PassageReranker reranker) {
     this.qdrantClient = qdrantClient;
@@ -40,25 +41,31 @@ public class VectorStoreService {
     this.reranker = reranker;
   }
 
-  /**
-   * Combines semantic and keyword retrieval, fuses their ranks and reranks the selected passages.
-   */
-  public List<String> searchVectorStore(String userInput, String collectionName) {
+  /** Returns ranked passages with their original source metadata and retrieval scores. */
+  public List<RetrievedChunk> searchVectorStore(String userInput, String collectionName) {
     try {
-      List<String> dense = denseSearch(userInput, collectionName);
-      List<String> keyword = keywordSearch(userInput, collectionName);
-
+      List<RetrievedChunk> dense = denseSearch(userInput, collectionName);
+      List<Bm25Search.Match> keyword = keywordSearch(userInput, collectionName);
+      Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
       Map<String, Double> scores = new LinkedHashMap<>();
-      addRanks(scores, dense);
-      addRanks(scores, keyword);
-      List<String> fused =
-          scores.entrySet().stream()
-              .sorted(Map.Entry.<String, Double>comparingByValue(Comparator.reverseOrder()))
+      for (int i = 0; i < dense.size(); i++) {
+        RetrievedChunk chunk = dense.get(i);
+        double score = reciprocalRank(i);
+        scores.put(chunk.id(), score);
+        chunks.put(chunk.id(), chunk.withScores(chunk.denseScore(), null, score));
+      }
+      for (int i = 0; i < keyword.size(); i++) {
+        var match = keyword.get(i);
+        RetrievedChunk chunk = chunks.getOrDefault(match.chunk().id(), match.chunk());
+        double score = scores.merge(chunk.id(), reciprocalRank(i), Double::sum);
+        chunks.put(chunk.id(), chunk.withScores(chunk.denseScore(), match.score(), score));
+      }
+      List<RetrievedChunk> fused =
+          chunks.values().stream()
+              .sorted(Comparator.comparingDouble(RetrievedChunk::fusionScore).reversed())
               .limit(RERANK_LIMIT)
-              .map(Map.Entry::getKey)
               .toList();
-
-      List<String> result =
+      List<RetrievedChunk> result =
           reranker.rerank(userInput, fused).stream().limit(CONTEXT_LIMIT).toList();
       log.info(
           "Retrieved {} dense and {} keyword matches; returning {} passages from {}",
@@ -74,7 +81,7 @@ public class VectorStoreService {
     }
   }
 
-  private List<String> denseSearch(String userInput, String collectionName)
+  private List<RetrievedChunk> denseSearch(String userInput, String collectionName)
       throws InterruptedException {
     try {
       float[] queryEmbedding = embeddingModel.embed(userInput);
@@ -88,21 +95,21 @@ public class VectorStoreService {
               .setLimit(SEED_LIMIT)
               .addAllVector(vector)
               .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true));
-
       List<Points.ScoredPoint> seeds = qdrantClient.searchAsync(search.build()).get();
-      Set<String> chunks = new LinkedHashSet<>();
+      Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
       Set<Long> clusters = new LinkedHashSet<>();
       for (Points.ScoredPoint seed : seeds) {
-        addChunk(chunks, seed.getPayloadMap());
-        JsonWithInt.Value cluster = seed.getPayloadMap().get("cluster_id");
-        if (cluster != null && cluster.hasIntegerValue() && cluster.getIntegerValue() > 0) {
-          clusters.add(cluster.getIntegerValue());
+        RetrievedChunk chunk =
+            readChunk(collectionName, seed.getPayloadMap(), (double) seed.getScore());
+        chunks.putIfAbsent(chunk.id(), chunk);
+        if (chunk.clusterId() > 0) {
+          clusters.add(chunk.clusterId());
         }
       }
       if (!clusters.isEmpty()) {
         expand(search, seeds, clusters, chunks);
       }
-      return List.copyOf(chunks);
+      return List.copyOf(chunks.values());
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception e) {
@@ -111,28 +118,28 @@ public class VectorStoreService {
     }
   }
 
-  private List<String> keywordSearch(String query, String collectionName)
+  private List<Bm25Search.Match> keywordSearch(String query, String collectionName)
       throws InterruptedException {
-    // These are small, immutable POC corpora. Read every page for accurate corpus-wide IDF.
     Points.ScrollPoints.Builder scroll =
         Points.ScrollPoints.newBuilder()
             .setCollectionName(collectionName)
             .setLimit(256)
             .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true))
             .setWithVectors(Points.WithVectorsSelector.newBuilder().setEnable(false));
-    Set<String> chunks = new LinkedHashSet<>();
+    Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
     try {
       Points.ScrollResponse page;
       do {
         page = qdrantClient.scrollAsync(scroll.build()).get();
         for (Points.RetrievedPoint point : page.getResultList()) {
-          addChunk(chunks, point.getPayloadMap());
+          RetrievedChunk chunk = readChunk(collectionName, point.getPayloadMap(), null);
+          chunks.putIfAbsent(chunk.id(), chunk);
         }
         if (page.hasNextPageOffset()) {
           scroll.setOffset(page.getNextPageOffset());
         }
       } while (page.hasNextPageOffset());
-      return Bm25Search.rank(query, new ArrayList<>(chunks), KEYWORD_LIMIT);
+      return Bm25Search.rank(query, List.copyOf(chunks.values()), KEYWORD_LIMIT);
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception e) {
@@ -145,7 +152,7 @@ public class VectorStoreService {
       Points.SearchPoints.Builder search,
       List<Points.ScoredPoint> seeds,
       Set<Long> clusters,
-      Set<String> chunks)
+      Map<String, RetrievedChunk> chunks)
       throws InterruptedException {
     int targetSize = chunks.size() + EXPANSION_LIMIT;
     try {
@@ -163,7 +170,12 @@ public class VectorStoreService {
                       .build())
               .get();
       for (Points.ScoredPoint candidate : candidates) {
-        addChunk(chunks, candidate.getPayloadMap());
+        RetrievedChunk chunk =
+            readChunk(
+                search.getCollectionName(),
+                candidate.getPayloadMap(),
+                (double) candidate.getScore());
+        chunks.putIfAbsent(chunk.id(), chunk);
         if (chunks.size() >= targetSize) {
           break;
         }
@@ -173,16 +185,24 @@ public class VectorStoreService {
     }
   }
 
-  private static void addRanks(Map<String, Double> scores, List<String> ranked) {
-    for (int i = 0; i < ranked.size(); i++) {
-      scores.merge(ranked.get(i), 1.0 / (RRF_K + i + 1), Double::sum);
-    }
+  private static double reciprocalRank(int index) {
+    return 1.0 / (RRF_K + index + 1);
   }
 
-  private static void addChunk(Set<String> chunks, Map<String, JsonWithInt.Value> payload) {
-    JsonWithInt.Value chunk = payload.get("chunk");
-    if (chunk != null && !chunk.getStringValue().isBlank()) {
-      chunks.add(chunk.getStringValue());
+  private static RetrievedChunk readChunk(
+      String collection, Map<String, JsonWithInt.Value> payload, Double denseScore) {
+    String source = payload.get("source").getStringValue();
+    String content = payload.get("chunk").getStringValue();
+    long index = payload.get("chunk_index").getIntegerValue();
+    long cluster = payload.get("cluster_id").getIntegerValue();
+    Integer page =
+        payload.containsKey("page_number")
+            ? Math.toIntExact(payload.get("page_number").getIntegerValue())
+            : null;
+    if (source.isBlank() || content.isBlank() || index < 1 || (page != null && page < 1)) {
+      throw new IllegalArgumentException("Invalid source payload in " + collection);
     }
+    return new RetrievedChunk(
+        collection + ":" + index, content, source, page, index, cluster, denseScore, null, null);
   }
 }

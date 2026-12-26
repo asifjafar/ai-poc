@@ -7,11 +7,13 @@ import io.qdrant.client.QdrantClient;
 import io.qdrant.client.ValueFactory;
 import io.qdrant.client.VectorsFactory;
 import io.qdrant.client.grpc.Collections;
+import io.qdrant.client.grpc.JsonWithInt;
 import io.qdrant.client.grpc.Points;
 import jakarta.annotation.PostConstruct;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -37,7 +39,9 @@ import org.tribuo.provenance.SimpleDataSourceProvenance;
 public class DocumentUtil {
   private static final Logger log = LoggerFactory.getLogger(DocumentUtil.class);
 
-  record ClusteredSegment(long id, String text, float[] embedding, int clusterId) {}
+  record SourceChunk(String text, String source, Integer pageNumber) {}
+
+  record ClusteredSegment(long id, SourceChunk chunk, float[] embedding, int clusterId) {}
 
   private final QdrantClient qdrantClient;
   private final SemanticChunker chunker;
@@ -54,11 +58,21 @@ public class DocumentUtil {
   @PostConstruct
   public void uploadFileToStore() throws IOException, ExecutionException, InterruptedException {
     if (!collectionPopulated(CLAUSE_COLLECTION)) {
-      ingest(PDFUtil.extractText(CLAUSE_PDF), CLAUSE_COLLECTION);
+      List<SourceChunk> chunks = new ArrayList<>();
+      for (var page : PDFUtil.extractPages(CLAUSE_PDF)) {
+        for (String text : chunker.chunk(page.text())) {
+          chunks.add(new SourceChunk(text, CLAUSE_PDF, page.pageNumber()));
+        }
+      }
+      ingest(chunks, CLAUSE_COLLECTION);
     }
     if (!collectionPopulated(POLICY_COLLECTION)) {
       try (var input = new ClassPathResource(LEAVE_POLICY_TEXT).getInputStream()) {
-        ingest(new String(input.readAllBytes(), StandardCharsets.UTF_8), POLICY_COLLECTION);
+        List<SourceChunk> chunks =
+            chunker.chunk(new String(input.readAllBytes(), StandardCharsets.UTF_8)).stream()
+                .map(text -> new SourceChunk(text, LEAVE_POLICY_TEXT, null))
+                .toList();
+        ingest(chunks, POLICY_COLLECTION);
       }
     }
   }
@@ -69,13 +83,12 @@ public class DocumentUtil {
         && qdrantClient.countAsync(collectionName).get() > 0;
   }
 
-  private void ingest(String text, String collectionName)
+  private void ingest(List<SourceChunk> chunks, String collectionName)
       throws ExecutionException, InterruptedException {
-    List<String> chunks = chunker.chunk(text);
     if (chunks.isEmpty()) {
       throw new IllegalStateException("No text to index for " + collectionName);
     }
-    List<float[]> embeddings = chunker.embed(chunks);
+    List<float[]> embeddings = chunker.embed(chunks.stream().map(SourceChunk::text).toList());
     List<Example<ClusterID>> examples = new ArrayList<>();
 
     for (float[] vector : embeddings) {
@@ -105,7 +118,7 @@ public class DocumentUtil {
     List<ClusteredSegment> clusteredSegments = new ArrayList<>();
     for (int i = 0; i < chunks.size(); i++) {
       clusteredSegments.add(
-          new ClusteredSegment(i, chunks.get(i), embeddings.get(i), labels.get(i)));
+          new ClusteredSegment(i + 1L, chunks.get(i), embeddings.get(i), labels.get(i)));
     }
     uploadSegmentsToQdrant(clusteredSegments, collectionName);
   }
@@ -134,6 +147,18 @@ public class DocumentUtil {
     return trainer.train(dataset);
   }
 
+  private Map<String, JsonWithInt.Value> payload(ClusteredSegment segment) {
+    Map<String, JsonWithInt.Value> payload = new HashMap<>();
+    payload.put("chunk", ValueFactory.value(segment.chunk().text()));
+    payload.put("source", ValueFactory.value(segment.chunk().source()));
+    payload.put("chunk_index", ValueFactory.value(segment.id()));
+    payload.put("cluster_id", ValueFactory.value(segment.clusterId()));
+    if (segment.chunk().pageNumber() != null) {
+      payload.put("page_number", ValueFactory.value(segment.chunk().pageNumber()));
+    }
+    return payload;
+  }
+
   private void uploadSegmentsToQdrant(List<ClusteredSegment> segments, String collectionName)
       throws ExecutionException, InterruptedException {
     List<Points.PointStruct> points =
@@ -143,10 +168,7 @@ public class DocumentUtil {
                     Points.PointStruct.newBuilder()
                         .setId(PointIdFactory.id(segment.id()))
                         .setVectors(VectorsFactory.vectors(segment.embedding()))
-                        .putAllPayload(
-                            Map.of(
-                                "chunk", ValueFactory.value(segment.text()),
-                                "cluster_id", ValueFactory.value(segment.clusterId())))
+                        .putAllPayload(payload(segment))
                         .build())
             .toList();
 
