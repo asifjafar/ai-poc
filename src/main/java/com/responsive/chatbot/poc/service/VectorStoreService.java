@@ -87,6 +87,23 @@ public class VectorStoreService {
         result -> result.isEmpty() ? "empty" : "success");
   }
 
+  /** Embeds a cache query using the existing bounded dense workers and retrieval deadline. */
+  public Optional<float[]> embedCacheQuery(String question) {
+    long deadline = System.nanoTime() + settings.branchTimeout().toNanos();
+    var task =
+        submit(
+            denseWorkers,
+            () -> Optional.ofNullable(embeddingModel.embed(question)),
+            Optional.<float[]>empty(),
+            "cache_embedding");
+    try {
+      return await(task, deadline, Optional.empty(), "cache_embedding");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return Optional.empty();
+    }
+  }
+
   /** Runs bounded cluster-aware dense retrieval without keyword search or model reranking. */
   public List<RetrievedChunk> searchDense(String query, String collectionName) {
     return metrics.measure(

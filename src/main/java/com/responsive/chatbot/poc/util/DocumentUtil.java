@@ -2,6 +2,7 @@ package com.responsive.chatbot.poc.util;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.*;
 
+import com.responsive.chatbot.poc.service.RagSemanticCache;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.ValueFactory;
@@ -45,11 +46,13 @@ public class DocumentUtil {
 
   private final QdrantClient qdrantClient;
   private final SemanticChunker chunker;
+  private final RagSemanticCache cache;
 
   /** Initializes document ingestion with Qdrant and the semantic chunker. */
-  public DocumentUtil(QdrantClient qdrantClient, SemanticChunker chunker) {
+  public DocumentUtil(QdrantClient qdrantClient, SemanticChunker chunker, RagSemanticCache cache) {
     this.qdrantClient = qdrantClient;
     this.chunker = chunker;
+    this.cache = cache;
   }
 
   /**
@@ -120,7 +123,12 @@ public class DocumentUtil {
       clusteredSegments.add(
           new ClusteredSegment(i + 1L, chunks.get(i), embeddings.get(i), labels.get(i)));
     }
-    uploadSegmentsToQdrant(clusteredSegments, collectionName);
+    cache.beginCollectionUpdate(collectionName);
+    try {
+      uploadSegmentsToQdrant(clusteredSegments, collectionName);
+    } finally {
+      cache.endCollectionUpdate(collectionName);
+    }
   }
 
   private static HdbscanModel getModel(List<Example<ClusterID>> examples) {

@@ -4,6 +4,7 @@ import static com.responsive.chatbot.poc.constants.AppConstant.CLAUSE_COLLECTION
 
 import com.responsive.chatbot.poc.model.ToolResult;
 import com.responsive.chatbot.poc.service.AgenticRagService;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
@@ -40,6 +41,13 @@ public class LegalDefinitionTool implements ToolDefinition {
 
   /** Answers the question using the selected collection's evaluated document evidence. */
   @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult search(String query, ToolContext context) {
+    Object memoryId = context == null ? null : context.getContext().get("memoryId");
+    String conversationId = memoryId instanceof String id ? id : null;
+    return ragService.answer(query, CLAUSE_COLLECTION, conversationId);
+  }
+
+  /** Answers a standalone document query without a conversation cache. */
   public ToolResult search(String query) {
     return ragService.answer(query, CLAUSE_COLLECTION);
   }

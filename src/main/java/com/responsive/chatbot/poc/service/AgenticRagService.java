@@ -20,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.Command;
@@ -44,22 +45,43 @@ public class AgenticRagService {
   private final VectorStoreService retrieval;
   private final StructuredModelClient model;
   private final PocMetrics metrics;
+  private final RagSemanticCache cache;
 
   /** Initializes adaptive retrieval with the shared structured model client. */
   public AgenticRagService(
-      VectorStoreService retrieval, StructuredModelClient model, PocMetrics metrics) {
+      VectorStoreService retrieval,
+      StructuredModelClient model,
+      PocMetrics metrics,
+      RagSemanticCache cache) {
     this.retrieval = retrieval;
     this.model = model;
     this.metrics = metrics;
+    this.cache = cache;
   }
 
   /** Answers a document question, returning only verified citations or a failure/abstention. */
   public ToolResult answer(String question, String collection) {
+    return answer(question, collection, null);
+  }
+
+  /** Reuses verified document answers within the graph-owned conversation and collection. */
+  public ToolResult answer(String question, String collection, String memoryId) {
+    UUID conversationId = cacheScope(memoryId);
     return metrics.measure(
         "app.ai.rag.execution",
         "workflow",
-        () -> execute(question, collection),
+        () ->
+            cache.getOrCompute(
+                question, collection, conversationId, () -> execute(question, collection)),
         result -> result.status().name());
+  }
+
+  private UUID cacheScope(String memoryId) {
+    try {
+      return memoryId == null ? null : UUID.fromString(memoryId);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
   }
 
   private ToolResult execute(String question, String collection) {

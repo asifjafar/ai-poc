@@ -369,6 +369,38 @@ An invalid, empty, ungrounded or incomplete draft can be regenerated once agains
 
 Grounding verification is a separate model call using the same configured provider. It reduces the risk of hallucinations such as an incorrect leave entitlement, invented section number, or omitted policy exception, while adding inference latency. Verdicts are model judgments and can be wrong; the workflow does not establish factual correctness beyond the retrieved evidence.
 
+#### Semantic caching of verified document answers
+
+[RAG semantic cache](src/main/java/com/responsive/chatbot/poc/service/RagSemanticCache.java) runs before the nested retrieval workflow for both document tools. Entries are scoped to the graph-owned conversation UUID and document collection. The cache stores only successful document answers that passed the existing relevance, citation and grounding workflow.
+
+```mermaid
+flowchart TD
+    Q[Resolved document tool query] --> E{Exact normalized query hit?}
+    E -->|Yes| A[Return cached verified answer and citations]
+    E -->|No| V[Embed question with bounded retrieval workers]
+    V --> C{High similarity and matching constraints?}
+    C -->|Yes| M[Structured question equivalence review]
+    M -->|Equivalent and entry current| A
+    M -->|Rejected or unavailable| R[Adaptive Agentic RAG workflow]
+    C -->|No or unavailable| R
+    R -->|Verified success| S[Store answer with expiry]
+    S --> F[Return answer and citations]
+    R -->|Failure or missing evidence| F
+```
+
+An exact hit avoids embedding, retrieval and all nested RAG model calls. For an approximate hit, Java compares normalized query embeddings using cosine similarity, checks that numeric identifiers and explicit condition or negation terms match, and requests one structured `CacheEquivalence` judgment from the selected chat model. The reviewer must confirm that each question fully answers the other in scope and intent. A mismatch, ambiguous reference, unavailable embedding, invalid review or expired entry falls through to the regular RAG workflow. The original supervisor and specialist calls still run, and general chat, order, user and quote tools do not use this cache.
+
+Entries are held in a bounded process-local least-recently-used map. Expiry is measured from successful generation and is not refreshed by hits. Failed or insufficient-evidence results are not stored. If an embedding is unavailable but RAG succeeds, the result can be reused by exact matching only. The application invalidates a collection's entries before and after an ingestion write and bypasses caching during active collection updates. A generation counter prevents an in-flight computation from repopulating an invalidated generation. External Qdrant changes are not automatically detected, so expiry or an application restart limits the lifetime of stale entries. No cache content is written to disk or Qdrant.
+
+| Setting | Default |
+| --- | --- |
+| `app.cache.semantic.enabled` | `true` |
+| `app.cache.semantic.max-entries` | `128` globally |
+| `app.cache.semantic.ttl` | `5m` |
+| `app.cache.semantic.similarity-threshold` | `0.95` |
+
+Similarity thresholds and model equivalence judgments are heuristics. A semantic lookup adds an embedding call and may add a model review, while a confirmed hit skips the more expensive retrieval, reranking, evaluation and grounded answer generation. Its impact on accuracy, latency and inference cost depends on the corpus and model.
+
 #### Structured LLM outputs with Spring AI
 
 All model-driven graph decisions now use the shared [StructuredModelClient](src/main/java/com/responsive/chatbot/poc/service/StructuredModelClient.java). Spring AI's `ChatClient.call().entity(new BeanOutputConverter<>(type, mapper))` generates JSON Schema instructions from Java records and converts each completion directly to the corresponding response type. The same client retains the existing Ollama and Azure OpenAI JSON object modes, response budgets and opt-in prompt logging.
@@ -379,6 +411,7 @@ All model-driven graph decisions now use the shared [StructuredModelClient](src/
 | Specialist planning | `PlannerAction` |
 | Adaptive strategy selection | `RagOutput.StrategySelection` |
 | Hypothetical document generation | `RagOutput.HypotheticalDocument` |
+| Semantic cache equivalence review | `RagOutput.CacheEquivalence` |
 | Passage reranking | `RagOutput.Ranking` |
 | Relevance evaluation | `RagOutput.RelevanceGrade` |
 | Query rewriting | `RagOutput.QueryRewrite` |
@@ -451,7 +484,7 @@ Application-specific metric families:
 | `app.ai.workflow.execution` | Start/resume duration and resulting status |
 | `app.ai.workflow.decisions` | Approved/rejected human decisions |
 | `app.ai.retrieval.execution` | End-to-end retrieval duration by strategy |
-| `app.ai.retrieval.stage` | Dense, HyDE dense, keyword and reranking worker execution time |
+| `app.ai.retrieval.stage` | Dense, HyDE dense, cache embedding, keyword and reranking worker execution time |
 | `app.ai.retrieval.fallbacks` | Retrieval branch, timeout and fallback events |
 | `app.ai.retrieval.index` | BM25 cache builds and hits |
 | `app.ai.retrieval.passages` | Dense, HyDE dense, keyword and returned passage counts |
@@ -459,6 +492,8 @@ Application-specific metric families:
 | `app.ai.rag.attempts` and `app.ai.rag.evaluation` | Retrieval/rewrite counts and evidence sufficiency |
 | `app.ai.rag.strategy.selected`, `app.ai.rag.strategy.executions`, `app.ai.rag.strategy.fallbacks` | Classified routes, executed strategies and fallback outcomes |
 | `app.ai.rag.hyde.generation` | Hypothetical document generation success and failure |
+| `app.ai.rag.cache.lookups` | Exact hits, semantic hits, misses and bypasses |
+| `app.ai.rag.cache.events` | Embedding and equivalence outcomes, stores, evictions and collection invalidation |
 | `app.ai.rag.generation` | Draft attempts and invalid or empty drafts |
 | `app.ai.rag.grounding`, `app.ai.rag.grounding.claims` | Verification outcomes and individual claim verdicts |
 | `app.ai.rag.grounding.recovery` | Regeneration, retrieval and abstention outcomes |
