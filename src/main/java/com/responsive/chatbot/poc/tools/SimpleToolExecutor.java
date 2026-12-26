@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.ConversationMessage;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.model.ToolResult;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,9 +18,11 @@ public class SimpleToolExecutor {
   private static final Logger log = LoggerFactory.getLogger(SimpleToolExecutor.class);
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final Map<String, ToolCallback> callbacks;
+  private final PocMetrics metrics;
 
   /** Registers Spring AI callbacks for the application tools. */
-  public SimpleToolExecutor(List<?> tools) {
+  public SimpleToolExecutor(PocMetrics metrics, List<?> tools) {
+    this.metrics = metrics;
     Map<String, ToolCallback> registered = new LinkedHashMap<>();
     for (ToolCallback callback : ToolCallbacks.from(tools.toArray())) {
       String name = callback.getToolDefinition().name();
@@ -37,6 +40,15 @@ public class SimpleToolExecutor {
 
   /** Invokes a tool with application-controlled conversation identity and context. */
   public ToolResult execute(ToolCall call, String memoryId, List<ConversationMessage> history) {
+    String stage = callbacks.containsKey(call.name()) ? call.name() : "unknown";
+    return metrics.measure(
+        "app.ai.tool.execution",
+        stage,
+        () -> invoke(call, memoryId, history),
+        result -> result.status().name());
+  }
+
+  private ToolResult invoke(ToolCall call, String memoryId, List<ConversationMessage> history) {
     ToolCallback callback = callbacks.get(call.name());
     if (callback == null) {
       return ToolResult.unknownTool(call.name());

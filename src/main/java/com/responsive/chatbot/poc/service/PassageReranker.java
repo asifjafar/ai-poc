@@ -3,6 +3,7 @@ package com.responsive.chatbot.poc.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +23,7 @@ public class PassageReranker {
   private static final Logger log = LoggerFactory.getLogger(PassageReranker.class);
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final ChatClient model;
+  private final PocMetrics metrics;
 
   private final ChatOptions rankingOptions;
 
@@ -29,8 +31,9 @@ public class PassageReranker {
    * Initializes passage ranking with the configured chat client and provider-specific response
    * options.
    */
-  public PassageReranker(ChatClient model, Environment environment) {
+  public PassageReranker(ChatClient model, Environment environment, PocMetrics metrics) {
     this.model = model;
+    this.metrics = metrics;
     this.rankingOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
             ? OllamaChatOptions.builder().format("json").numPredict(256).build()
@@ -79,6 +82,7 @@ public class PassageReranker {
       }
       return List.copyOf(ordered);
     } catch (Exception e) {
+      metrics.event("app.ai.retrieval.fallbacks", "reranking", "invalid_or_error");
       log.warn("Passage reranking failed; using reciprocal rank fusion order", e);
       return passages;
     }

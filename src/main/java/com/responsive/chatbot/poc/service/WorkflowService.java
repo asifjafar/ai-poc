@@ -4,6 +4,7 @@ import com.responsive.chatbot.poc.model.ApprovalRequest;
 import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolCall;
 import com.responsive.chatbot.poc.model.WorkflowRun;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -28,6 +29,7 @@ public class WorkflowService {
   private static final String APPROVAL_NODE = "approval";
   private final CompiledGraph<SimpleState> graph;
   private final ConversationMemory memory;
+  private final PocMetrics metrics;
   // A fixed lock set serializes inspection and decisions for each workflow in this application.
   private final ReentrantLock[] locks = new ReentrantLock[64];
 
@@ -35,9 +37,11 @@ public class WorkflowService {
   public WorkflowService(
       GraphExecutorService executor,
       ConversationMemory memory,
+      PocMetrics metrics,
       @Value("${app.workflow.checkpoint-dir:./checkpoints}") String checkpointDirectory)
       throws Exception {
     this.memory = memory;
+    this.metrics = metrics;
     var definition = executor.graphDefinition(true);
     Path directory = Path.of(checkpointDirectory);
     // On POSIX systems, protect newly created checkpoint directories from other users.
@@ -61,6 +65,14 @@ public class WorkflowService {
 
   /** Starts a new isolated workflow and returns its first pause or terminal result. */
   public WorkflowRun start(String query, UUID conversationId) {
+    return metrics.measure(
+        "app.ai.workflow.execution",
+        "start",
+        () -> startWorkflow(query, conversationId),
+        run -> run.status().name());
+  }
+
+  private WorkflowRun startWorkflow(String query, UUID conversationId) {
     if (query == null || query.isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question is required");
     }
@@ -86,6 +98,14 @@ public class WorkflowService {
 
   /** Resumes exactly the checkpoint presented to the reviewer with a one-time decision. */
   public WorkflowRun decide(UUID id, UUID conversationId, ApprovalRequest request) {
+    return metrics.measure(
+        "app.ai.workflow.execution",
+        "resume",
+        () -> resumeWorkflow(id, conversationId, request),
+        run -> run.status().name());
+  }
+
+  private WorkflowRun resumeWorkflow(UUID id, UUID conversationId, ApprovalRequest request) {
     if (request == null || request.checkpointId() == null || request.approved() == null) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "Checkpoint ID and approval decision are required");
@@ -99,6 +119,8 @@ public class WorkflowService {
         throw new ResponseStatusException(
             HttpStatus.CONFLICT, "This approval checkpoint is no longer pending");
       }
+      metrics.event(
+          "app.ai.workflow.decisions", "approval", request.approved() ? "approved" : "rejected");
       graph.invoke(GraphInput.resume(Map.of(SimpleState.APPROVAL, request.approved())), config(id));
       return completeTurn(id, conversationId);
     } finally {
@@ -142,6 +164,11 @@ public class WorkflowService {
 
   private WorkflowRun completeTurn(UUID id, UUID conversationId) {
     WorkflowRun result = inspect(id, conversationId);
+    if (result.status() == WorkflowRun.Status.COMPLETE
+        || result.status() == WorkflowRun.Status.REJECTED
+        || result.status() == WorkflowRun.Status.FAILED) {
+      metrics.count("app.ai.graph.tool.calls", "workflow", result.completedToolCalls());
+    }
     if (result.status() == WorkflowRun.Status.COMPLETE) {
       String question = graph.getState(config(id)).state().query();
       memory.record(conversationId, question, result.response());

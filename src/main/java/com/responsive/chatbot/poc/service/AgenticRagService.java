@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.RagState;
 import com.responsive.chatbot.poc.model.RetrievedChunk;
 import com.responsive.chatbot.poc.model.ToolResult;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -37,14 +38,16 @@ public class AgenticRagService {
   private static final int MAX_QUERY_LENGTH = 500;
   private final VectorStoreService retrieval;
   private final ChatClient model;
+  private final PocMetrics metrics;
   private final ChatOptions decisionOptions;
   private final ChatOptions answerOptions;
 
   /** Initializes the nested workflow using hybrid retrieval and the selected chat provider. */
   public AgenticRagService(
-      VectorStoreService retrieval, ChatClient model, Environment environment) {
+      VectorStoreService retrieval, ChatClient model, Environment environment, PocMetrics metrics) {
     this.retrieval = retrieval;
     this.model = model;
+    this.metrics = metrics;
     this.decisionOptions =
         "ollama".equals(environment.getProperty("spring.ai.model.chat"))
             ? OllamaChatOptions.builder().format("json").numPredict(256).build()
@@ -59,13 +62,53 @@ public class AgenticRagService {
    * Answers a document question, returning a missing-evidence result if retrieval is insufficient.
    */
   public ToolResult answer(String question, String collection) {
+    return metrics.measure(
+        "app.ai.rag.execution",
+        "workflow",
+        () -> execute(question, collection),
+        result -> result.status().name());
+  }
+
+  private ToolResult execute(String question, String collection) {
     try {
       var graph =
           new StateGraph<>(RagState.SCHEMA, RagState::new)
-              .addNode("retrieve", node_async(this::retrieve))
-              .addNode("evaluate", node_async(this::evaluate))
-              .addNode("rewrite", node_async(this::rewrite))
-              .addNode("generate", node_async(this::generate))
+              .addNode(
+                  "retrieve",
+                  node_async(
+                      state ->
+                          metrics.measure(
+                              "app.ai.rag.stage",
+                              "retrieve",
+                              () -> retrieve(state),
+                              updates -> "success")))
+              .addNode(
+                  "evaluate",
+                  node_async(
+                      state ->
+                          metrics.measureChecked(
+                              "app.ai.rag.stage",
+                              "evaluate",
+                              () -> evaluate(state),
+                              updates -> updates.get(DECISION).toString())))
+              .addNode(
+                  "rewrite",
+                  node_async(
+                      state ->
+                          metrics.measureChecked(
+                              "app.ai.rag.stage",
+                              "rewrite",
+                              () -> rewrite(state),
+                              updates -> updates.get(DECISION).toString())))
+              .addNode(
+                  "generate",
+                  node_async(
+                      state ->
+                          metrics.measureChecked(
+                              "app.ai.rag.stage",
+                              "generate",
+                              () -> generate(state),
+                              updates -> ((ToolResult) updates.get(RESULT)).status().name())))
               .addEdge(START, "retrieve")
               .addEdge("retrieve", "evaluate")
               .addConditionalEdges(
@@ -91,6 +134,7 @@ public class AgenticRagService {
   }
 
   private Map<String, Object> retrieve(RagState state) {
+    metrics.event("app.ai.rag.attempts", "retrieve", "attempt");
     List<RetrievedChunk> fresh =
         retrieval.searchVectorStore(state.searchQuery(), state.collection());
     // Retain earlier relevant passages, so a rewrite can fill gaps in a compound question.
@@ -146,6 +190,7 @@ public class AgenticRagService {
     List<RetrievedChunk> evidence =
         selected.stream().map(id -> state.candidates().get(id - 1)).toList();
     if (sufficient.booleanValue() && !evidence.isEmpty()) {
+      metrics.event("app.ai.rag.evaluation", "evidence", "sufficient");
       log.info(
           "RAG evidence sufficient after {} retrieval attempts", state.attemptedQueries().size());
       return Map.of(EVIDENCE, evidence, DECISION, Decision.GENERATE);
@@ -155,6 +200,7 @@ public class AgenticRagService {
 
   private Map<String, Object> insufficient(
       RagState state, List<RetrievedChunk> evidence, String gap) {
+    metrics.event("app.ai.rag.evaluation", "evidence", "insufficient");
     if (state.attemptedQueries().size() >= MAX_ATTEMPTS) {
       return Map.of(
           EVIDENCE,
@@ -171,6 +217,7 @@ public class AgenticRagService {
   }
 
   private Map<String, Object> rewrite(RagState state) throws Exception {
+    metrics.event("app.ai.rag.attempts", "rewrite", "attempt");
     JsonNode response =
         decision(
             """

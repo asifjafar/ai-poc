@@ -10,6 +10,7 @@ import com.responsive.chatbot.poc.node.ApprovalNode;
 import com.responsive.chatbot.poc.node.LlmAgentNode;
 import com.responsive.chatbot.poc.node.SpecialistAgentNode;
 import com.responsive.chatbot.poc.node.ToolsNode;
+import com.responsive.chatbot.poc.observability.PocMetrics;
 import com.responsive.chatbot.poc.tools.SimpleToolExecutor;
 import java.util.HashMap;
 import java.util.Map;
@@ -29,17 +30,20 @@ public class GraphExecutorService {
   private final SpecialistAgent specialistAgent;
   private final SimpleToolExecutor toolExecutor;
   private final ConversationMemory memory;
+  private final PocMetrics metrics;
 
   /** Initializes the service with the planner and registered tool executor. */
   public GraphExecutorService(
       MyAgent chatAgent,
       SpecialistAgent specialistAgent,
       SimpleToolExecutor toolExecutor,
-      ConversationMemory memory) {
+      ConversationMemory memory,
+      PocMetrics metrics) {
     this.chatAgent = chatAgent;
     this.specialistAgent = specialistAgent;
     this.toolExecutor = toolExecutor;
     this.memory = memory;
+    this.metrics = metrics;
   }
 
   /** Executes the graph for the given question and session, returning its terminal response. */
@@ -48,6 +52,8 @@ public class GraphExecutorService {
     return memory.locked(
         conversationId,
         () -> {
+          var sample = metrics.start();
+          String outcome = "error";
           try {
             SimpleState output =
                 graphDefinition(false)
@@ -62,10 +68,14 @@ public class GraphExecutorService {
                 "Graph finished with status {} after {} tool calls",
                 output.status(),
                 output.toolHistory().size());
+            outcome = output.status().name();
+            metrics.count("app.ai.graph.tool.calls", "chat", output.toolHistory().size());
             return response;
           } catch (Exception e) {
             log.error("Unexpected error during graph execution", e);
             throw new RuntimeException("Unexpected error in graph", e);
+          } finally {
+            metrics.stop(sample, "app.ai.graph.execution", "chat", outcome);
           }
         });
   }
@@ -74,7 +84,15 @@ public class GraphExecutorService {
     String executionNode = requireApproval ? "approval" : "tools_node";
     var graph =
         new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
-            .addNode("router_agent", node_async(new LlmAgentNode(chatAgent)))
+            .addNode(
+                "router_agent",
+                node_async(
+                    state ->
+                        metrics.measure(
+                            "app.ai.agent.execution",
+                            "supervisor",
+                            () -> new LlmAgentNode(chatAgent).apply(state),
+                            updates -> updates.get(SimpleState.STATUS).toString())))
             .addNode("tools_node", node_async(new ToolsNode(toolExecutor)))
             .addEdge(START, "router_agent");
 
@@ -85,7 +103,15 @@ public class GraphExecutorService {
     for (AgentDomain domain : AgentDomain.values()) {
       var specialist =
           new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
-              .addNode("plan_tool", node_async(new SpecialistAgentNode(domain, specialistAgent)))
+              .addNode(
+                  "plan_tool",
+                  node_async(
+                      state ->
+                          metrics.measure(
+                              "app.ai.agent.execution",
+                              domain.nodeName(),
+                              () -> new SpecialistAgentNode(domain, specialistAgent).apply(state),
+                              updates -> updates.get(SimpleState.STATUS).toString())))
               .addEdge(START, "plan_tool")
               .addEdge("plan_tool", END);
       graph

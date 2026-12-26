@@ -260,6 +260,37 @@ curl -sS http://localhost:8080/api/v1/chat \
 
 To follow the two calls, look for `user_tool` and then `order_tool` in the application logs.
 
+## Observability
+
+Spring Boot Actuator exposes management endpoints on a separate loopback-only port (default 9090). Local Qdrant health checks verify that both document collections are available, with a two-second deadline. Prometheus can scrape the exported Micrometer metrics.
+
+| Endpoint | Purpose |
+| --- | --- |
+| [Health](http://localhost:9090/actuator/health) | Application and Qdrant status |
+| [Metrics](http://localhost:9090/actuator/metrics) | Available Micrometer metric names |
+| [Prometheus](http://localhost:9090/actuator/prometheus) | Prometheus exposition |
+| [Info](http://localhost:9090/actuator/info) | Application information |
+
+Application-specific metric families:
+
+| Metric | Measurement |
+| --- | --- |
+| `app.ai.graph.execution` | Synchronous graph duration and outcome |
+| `app.ai.agent.execution` | Supervisor and specialist planning duration and outcome |
+| `app.ai.tool.execution` | Tool execution duration and structured outcome |
+| `app.ai.graph.tool.calls` | Number of completed tool calls per terminal graph or workflow |
+| `app.ai.workflow.execution` | Start/resume duration and resulting status |
+| `app.ai.workflow.decisions` | Approved/rejected human decisions |
+| `app.ai.retrieval.execution` | End-to-end hybrid retrieval duration |
+| `app.ai.retrieval.stage` | Dense, keyword and reranking worker execution time |
+| `app.ai.retrieval.fallbacks` | Retrieval branch, timeout and fallback events |
+| `app.ai.retrieval.index` | BM25 cache builds and hits |
+| `app.ai.retrieval.passages` | Dense, keyword and returned passage counts |
+| `app.ai.rag.execution` and `app.ai.rag.stage` | Agentic RAG workflow and node durations |
+| `app.ai.rag.attempts` and `app.ai.rag.evaluation` | Retrieval/rewrite counts and evidence sufficiency |
+
+Spring AI also exposes native `gen_ai.client.operation`, `gen_ai.client.token.usage` (when the provider reports token usage), and `spring.ai.chat.client` metrics. Actuator provides HTTP, JVM and process metrics. Application metrics use bounded stage and outcome labels; prompts, tool arguments, responses, workflow IDs and conversation IDs are excluded from metric labels. Content observation logging is disabled by default. No external tracing exporter or Prometheus server is required for local inspection.
+
 ## Prototype boundaries
 
 - **Session isolation.** Graph state lasts one invocation. Completed turns share a persistent [20-message Spring AI memory window](src/main/java/com/responsive/chatbot/poc/configuration/ModelConfiguration.java). Requests without a conversation ID create an isolated conversation. The local API relies on UUID capabilities; authenticated multi-user access is future work.
