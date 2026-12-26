@@ -118,7 +118,37 @@ For example, a query such as `What does section 3 say about an affidavit?` can b
 
 If one retrieval branch fails, the other can still supply candidates. If neither returns passages, the agentic retrieval loop can try a rewritten query. The reranker uses the selected Spring AI chat client with a bounded response. It reuses the installed Mistral model and adds one model call when at least two candidates are present.
 
-The bundled document collections are small, so BM25 reads their text payloads using paginated Qdrant scroll requests and calculates corpus-wide document frequencies in Java. This keeps hybrid retrieval compatible with existing collections and avoids re-indexing. For large collections, a persistent inverted index or native sparse-vector search would remove the per-query corpus scan.
+#### Retrieval performance and bounded parallel execution
+
+Dense and keyword retrieval use independent bounded worker pools and run concurrently. Fusion waits for both branches within a shared deadline. If either branch fails, times out or has a full worker queue, the available branch still contributes results. Reranking runs in its own bounded worker pool with a timeout and falls back to the original fusion order. Ranking can be disabled through configuration.
+
+```mermaid
+flowchart TD
+    A[Query] --> B[Dense search and cluster expansion]
+    A --> C[Cached BM25 inverted index]
+    B --> D[Reciprocal rank fusion]
+    C --> D
+    D --> E{Reranking available within deadline?}
+    E -->|Yes| F[Reranked passages]
+    E -->|No| G[Fused passages]
+```
+
+The first keyword request for a collection loads its text payloads through Qdrant's paginated scroll API and builds an immutable inverted index. It precomputes document frequencies and BM25 term weights. Warm requests score only postings matching the query terms. Concurrent refreshes for the same collection share one index build. The index refreshes lazily after its TTL, so external changes can take up to that interval to appear in keyword results. The bundled, small collections are intended to be mostly immutable. Larger or frequently updated corpora may benefit from a persisted inverted index or native sparse vectors.
+
+Configuration in `application.properties` controls the following defaults.
+
+| Property suffix under `app.retrieval` | Default |
+| --- | --- |
+| `branch-timeout` | 20 seconds shared between both retrieval branches |
+| `qdrant-timeout` | 5 seconds per RPC |
+| `keyword-index-ttl` | 5 minutes |
+| `rerank-timeout` | 45 seconds |
+| `branch-workers` | 2 per branch |
+| `rerank-workers` | 1 |
+| `queue-capacity` | 16 per worker pool |
+| `rerank-enabled` | true |
+
+Retrieval logs report candidate counts and duration separately from reranking. A local benchmark of 30 warm requests against 329 legal passages with a fixed local query embedding and deterministic reranking yielded a median of 12.37 ms before and 5.41 ms after, with p95 of 18.46 ms and 7.29 ms respectively. The eight resulting passage IDs and fusion scores matched in the measured query. These timings exclude live model inference and depend on local hardware and workload.
 
 The retrieval settings and model ranking are initial heuristics. Their impact on answer quality and latency needs evaluation on representative questions.
 
