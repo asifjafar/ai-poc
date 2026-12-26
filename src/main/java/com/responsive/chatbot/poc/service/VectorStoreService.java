@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
@@ -82,7 +83,7 @@ public class VectorStoreService {
     return metrics.measure(
         "app.ai.retrieval.execution",
         "hybrid",
-        () -> retrieve(userInput, List.of(userInput), collectionName),
+        () -> retrieve(userInput, List.of(userInput), collectionName, Optional.empty()),
         result -> result.isEmpty() ? "empty" : "success");
   }
 
@@ -96,7 +97,7 @@ public class VectorStoreService {
           var task =
               submit(
                   denseWorkers,
-                  () -> denseSearch(query, collectionName),
+                  () -> denseSearch(query, collectionName, "dense"),
                   List.<RetrievedChunk>of(),
                   "dense");
           try {
@@ -122,22 +123,50 @@ public class VectorStoreService {
     return metrics.measure(
         "app.ai.retrieval.execution",
         "multi_query",
-        () -> retrieve(question, queries, collectionName),
+        () -> retrieve(question, queries, collectionName, Optional.empty()),
+        result -> result.isEmpty() ? "empty" : "success");
+  }
+
+  /**
+   * Retrieves real passages using an additional hypothetical-document dense branch and the original
+   * hybrid query.
+   */
+  public List<RetrievedChunk> searchHyde(
+      String question, String hypotheticalDocument, String collectionName) {
+    return metrics.measure(
+        "app.ai.retrieval.execution",
+        "hyde",
+        () ->
+            retrieve(
+                question, List.of(question), collectionName, Optional.of(hypotheticalDocument)),
         result -> result.isEmpty() ? "empty" : "success");
   }
 
   private List<RetrievedChunk> retrieve(
-      String question, List<String> queries, String collectionName) {
+      String question,
+      List<String> queries,
+      String collectionName,
+      Optional<String> hypotheticalDocument) {
     long started = System.nanoTime();
     long deadline = started + settings.branchTimeout().toNanos();
     List<Future<List<RetrievedChunk>>> denseTasks = new ArrayList<>();
     List<Future<List<Bm25Search.Match>>> keywordTasks = new ArrayList<>();
     for (String query : queries) {
       denseTasks.add(
-          submit(denseWorkers, () -> denseSearch(query, collectionName), List.of(), "dense"));
+          submit(
+              denseWorkers, () -> denseSearch(query, collectionName, "dense"), List.of(), "dense"));
       keywordTasks.add(
           submit(keywordWorkers, () -> keywordSearch(query, collectionName), List.of(), "keyword"));
     }
+    // The hypothetical passage is embedded only; the lexical search and reranker see real queries.
+    hypotheticalDocument.ifPresent(
+        document ->
+            denseTasks.add(
+                submit(
+                    denseWorkers,
+                    () -> denseSearch(document, collectionName, "hyde_dense"),
+                    List.of(),
+                    "hyde_dense")));
     try {
       Map<String, RetrievedChunk> chunks = new LinkedHashMap<>();
       int denseCount = 0;
@@ -156,6 +185,17 @@ public class VectorStoreService {
           var match = keyword.get(i);
           mergeRank(chunks, match.chunk().withScores(null, match.score(), 0.0), i);
         }
+      }
+      if (hypotheticalDocument.isPresent()) {
+        List<RetrievedChunk> hyde = await(denseTasks.getLast(), deadline, List.of(), "hyde_dense");
+        for (int i = 0; i < hyde.size(); i++) {
+          mergeRank(chunks, hyde.get(i), i);
+        }
+        metrics.count("app.ai.retrieval.passages", "hyde_dense", hyde.size());
+        if (hyde.isEmpty()) {
+          metrics.event("app.ai.retrieval.fallbacks", "hyde_dense", "empty");
+        }
+        log.info("HyDE dense retrieval returned {} real passages", hyde.size());
       }
       long retrievalMs = elapsed(started);
       List<RetrievedChunk> fused =
@@ -221,7 +261,7 @@ public class VectorStoreService {
     return Math.max(previous, incoming);
   }
 
-  private List<RetrievedChunk> denseSearch(String userInput, String collectionName)
+  private List<RetrievedChunk> denseSearch(String userInput, String collectionName, String stage)
       throws InterruptedException {
     try {
       float[] queryEmbedding = embeddingModel.embed(userInput);
@@ -254,8 +294,8 @@ public class VectorStoreService {
     } catch (InterruptedException e) {
       throw e;
     } catch (Exception e) {
-      metrics.event("app.ai.retrieval.fallbacks", "dense", "error");
-      log.warn("Dense retrieval failed; returning no dense matches", e);
+      metrics.event("app.ai.retrieval.fallbacks", stage, "error");
+      log.warn("Dense retrieval branch {} failed; returning no matches", stage, e);
       return List.of();
     }
   }
