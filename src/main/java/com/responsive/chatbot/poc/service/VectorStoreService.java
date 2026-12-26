@@ -1,6 +1,5 @@
 package com.responsive.chatbot.poc.service;
 
-import dev.langchain4j.data.embedding.Embedding;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.grpc.Common;
@@ -78,12 +77,16 @@ public class VectorStoreService {
   private List<String> denseSearch(String userInput, String collectionName)
       throws InterruptedException {
     try {
-      Embedding queryEmbedding = Embedding.from(embeddingModel.embed(userInput));
+      float[] queryEmbedding = embeddingModel.embed(userInput);
+      List<Float> vector = new ArrayList<>(queryEmbedding.length);
+      for (float value : queryEmbedding) {
+        vector.add(value);
+      }
       Points.SearchPoints.Builder search =
           Points.SearchPoints.newBuilder()
               .setCollectionName(collectionName)
               .setLimit(SEED_LIMIT)
-              .addAllVector(queryEmbedding.vectorAsList())
+              .addAllVector(vector)
               .setWithPayload(Points.WithPayloadSelector.newBuilder().setEnable(true));
 
       List<Points.ScoredPoint> seeds = qdrantClient.searchAsync(search.build()).get();

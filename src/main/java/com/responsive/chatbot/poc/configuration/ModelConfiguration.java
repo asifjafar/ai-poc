@@ -3,11 +3,12 @@ package com.responsive.chatbot.poc.configuration;
 import com.responsive.chatbot.poc.service.MyAgent;
 import com.responsive.chatbot.poc.service.VectorStoreService;
 import com.responsive.chatbot.poc.tools.*;
-import com.responsive.chatbot.poc.util.SessionMemoryManager;
-import dev.langchain4j.data.message.AiMessage;
 import java.util.Comparator;
 import java.util.List;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.MessageWindowChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
@@ -37,7 +38,7 @@ public class ModelConfiguration {
       ToolNameGuardRail guard = new ToolNameGuardRail();
       for (int attempt = 0; attempt < 3; attempt++) {
         var reply =
-            AiMessage.from(
+            new AssistantMessage(
                 client
                     .prompt()
                     .options(
@@ -52,12 +53,11 @@ public class ModelConfiguration {
                     .user(prompt)
                     .call()
                     .content());
-        var validation = guard.validate(reply);
-        if (validation.failures().isEmpty()) {
+        var validation = guard.validate(reply.getText());
+        if (validation.isEmpty()) {
           return reply;
         }
-        prompt =
-            input + "\nReturn a valid planner JSON action. " + validation.getReprompt().orElse("");
+        prompt = input + "\nReturn a valid planner JSON action. " + validation.orElse("");
       }
       throw new IllegalStateException("Planner did not return a valid action");
     };
@@ -65,17 +65,22 @@ public class ModelConfiguration {
 
   /** Registers the six application tools with the executor used by the graph. */
   @Bean
+  public ChatMemory chatMemory() {
+    return MessageWindowChatMemory.builder().maxMessages(20).build();
+  }
+
+  @Bean
   public SimpleToolExecutor toolExecutor(
       VectorStoreService vectorStoreService,
       ChatClient languageModel,
       WebClient webClient,
-      SessionMemoryManager sessionMemoryManager) {
+      ChatMemory memory) {
     return new SimpleToolExecutor(
         List.of(
             new LeavePolicyTool(vectorStoreService, languageModel),
             new LegalDefinitionTool(vectorStoreService, languageModel),
             new QuoteTool(webClient),
-            new GeneralChatTool(languageModel, sessionMemoryManager),
+            new GeneralChatTool(languageModel, memory),
             new UserTool(),
             new OrderDetailsTool()));
   }

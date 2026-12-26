@@ -1,19 +1,15 @@
 package com.responsive.chatbot.poc.tools;
 
-import static dev.langchain4j.data.message.AiMessage.aiMessage;
-import static dev.langchain4j.data.message.UserMessage.userMessage;
-
-import com.responsive.chatbot.poc.util.SessionMemoryManager;
-import dev.langchain4j.agent.tool.Tool;
-import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.data.message.ChatMessage;
-import dev.langchain4j.data.message.SystemMessage;
-import dev.langchain4j.data.message.UserMessage;
-import dev.langchain4j.memory.ChatMemory;
+import com.responsive.chatbot.poc.model.ToolResult;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -37,30 +33,33 @@ public class GeneralChatTool implements ToolDefinition {
           Parameters expected (must be present in the tool execution arguments):
           - query (String): The user's actual message (casual, general, or fallback).
 
-          Always return ONLY the tool name and both parameters if the input qualifies or when no other tool is appropriate.
+          Always return ONLY the tool name and query argument if the input qualifies or when no other tool is appropriate.
           """;
 
   private final ChatClient languageModel;
-  private final SessionMemoryManager sessionMemoryManager;
+  private final ChatMemory memory;
 
   /** Initializes general chat with the configured model client and session memory. */
-  public GeneralChatTool(ChatClient languageModel, SessionMemoryManager sessionMemoryManager) {
+  public GeneralChatTool(ChatClient languageModel, ChatMemory memory) {
     this.languageModel = languageModel;
-    this.sessionMemoryManager = sessionMemoryManager;
+    this.memory = memory;
   }
 
   /** Generates a conversational answer using session history and saves the exchange in memory. */
-  @Tool(name = TOOL_NAME, value = TOOL_DESCRIPTION)
-  public String search(String memoryId, String query) {
-    ChatMemory memory = sessionMemoryManager.get(memoryId);
-    memory.add(userMessage(query));
-
-    String prompt = buildPrompt(memory.messages(), query);
-    log.debug("Session [{}] → Prompt:\n{}", memoryId, prompt);
-    String response = languageModel.prompt().user(prompt).call().content();
-
-    memory.add(aiMessage(response));
-    return response;
+  @Tool(name = TOOL_NAME, description = TOOL_DESCRIPTION)
+  public ToolResult search(String query, ToolContext context) {
+    String memoryId = (String) context.getContext().get("memoryId");
+    String response =
+        languageModel
+            .prompt()
+            .system(
+                "You are a helpful assistant. Use conversation history to answer the latest question.")
+            .messages(memory.get(memoryId))
+            .user(query)
+            .call()
+            .content();
+    memory.add(memoryId, List.of(new UserMessage(query), new AssistantMessage(response)));
+    return ToolResult.success(response);
   }
 
   /** {@inheritDoc} */
@@ -73,28 +72,5 @@ public class GeneralChatTool implements ToolDefinition {
   @Override
   public String description() {
     return TOOL_DESCRIPTION;
-  }
-
-  private String buildPrompt(List<ChatMessage> messages, String latestQuery) {
-    StringBuilder promptBuilder = new StringBuilder("=== Conversation History ===\n");
-    // Build prompt using history
-    for (ChatMessage message : messages) {
-      if (message instanceof SystemMessage sm) {
-        promptBuilder.append("System: ").append(sm.text()).append("\n");
-      } else if (message instanceof UserMessage um) {
-        promptBuilder.append("User: ").append(um.singleText()).append("\n");
-      } else if (message instanceof AiMessage am) {
-        promptBuilder.append("Assistant: ").append(am.text()).append("\n");
-      }
-    }
-
-    promptBuilder
-        .append("\n=== Latest User Question ===\n")
-        .append("User: ")
-        .append(latestQuery)
-        .append("\n")
-        .append("Assistant:");
-
-    return promptBuilder.toString();
   }
 }

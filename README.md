@@ -152,14 +152,14 @@ To follow the two calls, look for `user_tool` and then `order_tool` in the appli
 
 ## Prototype boundaries
 
-- **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message in-memory window](src/main/java/com/responsive/chatbot/poc/util/SessionMemoryManager.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
+- **Session isolation.** Graph state lasts one invocation. General chat uses a separate [20-message Spring AI memory window](src/main/java/com/responsive/chatbot/poc/configuration/ModelConfiguration.java). The controller assigns the same ID to every request, so callers share history. Use sample data only.
 - **Routing.** Mistral chooses each next action within a four-tool budget. Planning quality depends on model output and the available history preview. Tool argument validation currently checks the required string parameter for each tool.
 - **Test coverage.** The [Spring Boot test](src/test/java/com/responsive/chatbot/poc/PocApplicationTests.java) checks context startup. Automated tests for routing, fallback and retrieval are still open work.
 
 
 ## Spring AI model providers
 
-Spring AI handles planning, passage reranking, answer generation and embeddings. The default provider is local Ollama, with Mistral for chat and nomic-embed-text for embeddings. LangGraph4j orchestrates tools. Existing LangChain4j message, memory and tool adapter types remain in the code.
+Spring AI handles planning, passage reranking, answer generation and embeddings. The default provider is local Ollama, with Mistral for chat and nomic-embed-text for embeddings. LangGraph4j orchestrates tools. Spring AI also supplies tool callbacks, assistant messages and conversation memory. The graph owns tool execution and passes the application session in ToolContext. Native float vectors flow from Spring AI embeddings into clustering and Qdrant.
 
 Run with JDK 21 using `sh ./mvnw spring-boot:run`. Local services must be available at Ollama port 11434 and Qdrant gRPC port 6334.
 

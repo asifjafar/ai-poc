@@ -4,11 +4,8 @@ import static com.responsive.chatbot.poc.constants.AppConstant.ALLOWED_TOOLS;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.guardrail.OutputGuardrail;
-import dev.langchain4j.guardrail.OutputGuardrailResult;
 
-public class ToolNameGuardRail implements OutputGuardrail {
+public class ToolNameGuardRail {
 
   private static final ObjectMapper mapper = new ObjectMapper();
 
@@ -16,11 +13,8 @@ public class ToolNameGuardRail implements OutputGuardrail {
    * Validates the planner action JSON and requests a correction for unsupported or malformed
    * actions.
    */
-  @Override
-  public OutputGuardrailResult validate(AiMessage responseFromLLM) {
+  public java.util.Optional<String> validate(String content) {
     try {
-      String content = responseFromLLM.text();
-
       JsonNode root = mapper.readTree(content);
 
       if ("finish".equals(root.path("tool_call").asText())) {
@@ -30,14 +24,14 @@ public class ToolNameGuardRail implements OutputGuardrail {
             && java.util.stream.StreamSupport.stream(steps.spliterator(), false)
                 .allMatch(
                     id -> id.isIntegralNumber() && id.canConvertToInt() && id.intValue() > 0)) {
-          return success();
+          return java.util.Optional.empty();
         }
-        return reprompt(
+        return invalid(
             "Invalid finish action.",
             "Call finish with an arguments object containing a steps array of completed step numbers.");
       }
       if (!root.has("tool_call")) {
-        return reprompt(
+        return invalid(
             "Missing required key 'tool_call'.",
             """
                                 Please respond with a JSON object that includes a valid 'tool_call' from the available tools.
@@ -49,7 +43,7 @@ public class ToolNameGuardRail implements OutputGuardrail {
       String tool = root.get("tool_call").asText();
 
       if (!ALLOWED_TOOLS.contains(tool)) {
-        return reprompt(
+        return invalid(
             "Tool '" + tool + "' is not allowed.",
             """
 
@@ -66,17 +60,21 @@ public class ToolNameGuardRail implements OutputGuardrail {
       }
 
       if (!root.path("arguments").isObject()) {
-        return reprompt(
+        return invalid(
             "Missing or invalid arguments object.",
             "Return a JSON object with tool_call and an arguments object containing string values.");
       }
 
-      return success();
+      return java.util.Optional.empty();
 
     } catch (Exception e) {
-      return reprompt(
+      return invalid(
           "Failed to parse response as JSON: " + e.getMessage(),
           "Respond with a valid JSON object like { \"tool_call\": \"tool_name\", \"arguments\": { ... } }");
     }
+  }
+
+  private java.util.Optional<String> invalid(String reason, String correction) {
+    return java.util.Optional.of(reason + " " + correction);
   }
 }

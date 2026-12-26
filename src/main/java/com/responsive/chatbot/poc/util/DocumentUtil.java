@@ -2,7 +2,6 @@ package com.responsive.chatbot.poc.util;
 
 import static com.responsive.chatbot.poc.constants.AppConstant.*;
 
-import dev.langchain4j.data.embedding.Embedding;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.ValueFactory;
@@ -76,11 +75,10 @@ public class DocumentUtil {
     if (chunks.isEmpty()) {
       throw new IllegalStateException("No text to index for " + collectionName);
     }
-    List<Embedding> embeddings = chunker.embed(chunks);
+    List<float[]> embeddings = chunker.embed(chunks);
     List<Example<ClusterID>> examples = new ArrayList<>();
 
-    for (Embedding embedding : embeddings) {
-      float[] vector = embedding.vector();
+    for (float[] vector : embeddings) {
 
       String[] names = new String[vector.length];
       double[] values = new double[vector.length];
@@ -107,7 +105,7 @@ public class DocumentUtil {
     List<ClusteredSegment> clusteredSegments = new ArrayList<>();
     for (int i = 0; i < chunks.size(); i++) {
       clusteredSegments.add(
-          new ClusteredSegment(i, chunks.get(i), embeddings.get(i).vector(), labels.get(i)));
+          new ClusteredSegment(i, chunks.get(i), embeddings.get(i), labels.get(i)));
     }
     uploadSegmentsToQdrant(clusteredSegments, collectionName);
   }
