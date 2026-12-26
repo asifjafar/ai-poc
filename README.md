@@ -63,6 +63,21 @@ A `ToolCall` contains the tool name and immutable string arguments. A [ToolResul
 
 For example, “What did Alice and Bob order?” can take four tool calls: resolve Alice, fetch her order, resolve Bob, fetch his order. Other combinations use the same loop. Each successful path adds one final planning call. The executor still handles an unknown tool by attempting general chat with the original question. A duplicate tool request gets one correction turn before the graph fails. Invalid result selections and requests for a fifth execution terminate with a controlled failure.
 
+## Checkpointed workflows and human approval
+
+The normal `POST /api/v1/chat` endpoint remains available. Use the workflow API to review each tool invocation before it runs.
+
+| Request | Purpose |
+| --- | --- |
+| `POST /api/v1/workflows` with `{"query":"What did Alice order?"}` | Starts an isolated, checkpointed workflow |
+| `GET /api/v1/workflows/{workflowId}` | Reads its latest saved checkpoint |
+| `POST /api/v1/workflows/{workflowId}/decision` with `{"checkpointId":"<latest ID>","approved":true}` | Approves the pending tool and resumes the graph |
+| Same decision endpoint with `"approved":false` | Rejects the pending tool and ends the workflow |
+
+Each response contains the workflow ID, checkpoint ID, status, pending tool and its arguments (when awaiting approval), response text (when terminal), and completed tool count. The graph pauses before the approval node. A decision applies only to the checkpoint returned to the reviewer. Stale or duplicate decisions return HTTP 409, and unknown workflow IDs return HTTP 404. After approving a user lookup, the next order lookup requires a separate approval.
+
+LangGraph4j's filesystem saver stores checkpoints under the configurable `app.workflow.checkpoint-dir` directory (default `./checkpoints`, ignored by Git). Keep that directory across application restarts to resume pending approvals. Use a private directory because it contains questions, tool arguments and results. This local prototype uses random workflow UUIDs and process-local locks. It is intended for a single application instance and local access. An interruption during active execution is reported as interrupted; the API only resumes explicit approval pauses, avoiding automatic replay of potentially completed tool calls.
+
 ## Six tools behind one endpoint
 
 | Tool | Example input | Data source or action |
