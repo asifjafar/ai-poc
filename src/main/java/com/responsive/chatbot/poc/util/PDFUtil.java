@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiConsumer;
 import opennlp.tools.sentdetect.SentenceDetectorME;
 import opennlp.tools.sentdetect.SentenceModel;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -27,6 +28,12 @@ public class PDFUtil {
 
   /** Extracts each physical PDF page separately so chunks can retain accurate page metadata. */
   public static List<PageText> extractPages(String pdfFilePath) {
+    return extractPages(pdfFilePath, (processed, total) -> {});
+  }
+
+  /** Extracts page text while reporting the completed and total physical page count. */
+  public static List<PageText> extractPages(
+      String pdfFilePath, BiConsumer<Integer, Integer> progress) {
     ClassPathResource resource = new ClassPathResource(pdfFilePath);
     try (var input = resource.getInputStream();
         PDDocument document = PDDocument.load(input)) {
@@ -35,10 +42,13 @@ public class PDFUtil {
       }
       List<PageText> pages = new ArrayList<>();
       PDFTextStripper stripper = new PDFTextStripper();
-      for (int page = 1; page <= document.getNumberOfPages(); page++) {
+      int total = document.getNumberOfPages();
+      progress.accept(0, total);
+      for (int page = 1; page <= total; page++) {
         stripper.setStartPage(page);
         stripper.setEndPage(page);
         pages.add(new PageText(page, stripper.getText(document)));
+        progress.accept(page, total);
       }
       log.info("Extracted {} pages from {}", pages.size(), pdfFilePath);
       return List.copyOf(pages);

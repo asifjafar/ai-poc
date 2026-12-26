@@ -2,11 +2,15 @@ package com.responsive.chatbot.poc.util;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Component;
 
 @Component
 public class SemanticChunker {
+  private static final Logger log = LoggerFactory.getLogger(SemanticChunker.class);
   private static final int MAX_CHARS = 1800;
   private static final int MAX_SENTENCES = 6;
   private static final double MIN_SIMILARITY = 0.65;
@@ -20,6 +24,7 @@ public class SemanticChunker {
 
   /** Groups adjacent sentences by embedding similarity while limiting each chunk size. */
   public List<String> chunk(String text) {
+    long started = System.nanoTime();
     List<String> sentences = new ArrayList<>();
     for (String sentence : PDFUtil.sentences(text)) {
       while (sentence.length() > MAX_CHARS) {
@@ -36,7 +41,11 @@ public class SemanticChunker {
       return List.of();
     }
 
-    List<float[]> embeddings = embed(sentences);
+    log.info("Semantic chunking: generating embeddings for {} sentences", sentences.size());
+    List<float[]> embeddings =
+        embed(
+            sentences,
+            completed -> log.info("Sentence embeddings: {}/{}", completed, sentences.size()));
     List<String> chunks = new ArrayList<>();
     StringBuilder current = new StringBuilder(sentences.getFirst());
     int sentenceCount = 1;
@@ -57,10 +66,15 @@ public class SemanticChunker {
       sentenceCount++;
     }
     chunks.add(current.toString());
+    log.info(
+        "Semantic chunking completed: {} sentences produced {} chunks in {} ms",
+        sentences.size(),
+        chunks.size(),
+        (System.nanoTime() - started) / 1_000_000);
     return chunks;
   }
 
-  List<float[]> embed(List<String> texts) {
+  List<float[]> embed(List<String> texts, IntConsumer progress) {
     List<float[]> embeddings = new ArrayList<>();
     for (int i = 0; i < texts.size(); i += BATCH_SIZE) {
       List<String> segments = texts.subList(i, Math.min(i + BATCH_SIZE, texts.size()));
@@ -69,6 +83,7 @@ public class SemanticChunker {
         throw new IllegalStateException("Embedding count does not match input count");
       }
       embeddings.addAll(batch);
+      progress.accept(embeddings.size());
     }
     return embeddings;
   }
