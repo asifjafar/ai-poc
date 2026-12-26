@@ -15,6 +15,7 @@ public class SimpleState extends AgentState {
   public static final String PENDING_TOOL = "pendingTool";
   public static final String TOOL_HISTORY = "toolHistory";
   public static final String STATUS = "status";
+  public static final String APPROVAL = "approval";
   public static final String FINAL_RESPONSE = "finalResponse";
   public static final int MAX_TOOL_CALLS = 4;
 
@@ -22,7 +23,8 @@ public class SimpleState extends AgentState {
     ROUTE,
     EXECUTE,
     COMPLETE,
-    FAILED
+    FAILED,
+    REJECTED
   }
 
   /** Records the numbered tool invocation and its outcome. */
@@ -36,7 +38,8 @@ public class SimpleState extends AgentState {
           PENDING_TOOL, Channels.base((prev, next) -> next),
           TOOL_HISTORY, Channels.appender(ArrayList::new),
           STATUS, Channels.base((prev, next) -> next),
-          FINAL_RESPONSE, Channels.base((prev, next) -> next));
+          FINAL_RESPONSE, Channels.base((prev, next) -> next),
+          APPROVAL, Channels.base((prev, next) -> next));
 
   /** Creates graph state from the supplied channel values. */
   public SimpleState(Map<String, Object> initData) {

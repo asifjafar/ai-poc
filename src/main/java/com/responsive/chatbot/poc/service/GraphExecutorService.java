@@ -5,12 +5,12 @@ import static org.bsc.langgraph4j.StateGraph.START;
 import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
 
 import com.responsive.chatbot.poc.model.SimpleState;
+import com.responsive.chatbot.poc.node.ApprovalNode;
 import com.responsive.chatbot.poc.node.LlmAgentNode;
 import com.responsive.chatbot.poc.node.ToolsNode;
 import com.responsive.chatbot.poc.tools.SimpleToolExecutor;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import org.bsc.langgraph4j.CompiledGraph;
 import org.bsc.langgraph4j.GraphStateException;
 import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.Command;
@@ -34,7 +34,7 @@ public class GraphExecutorService {
   public String runGraph(String query, String memoryId) {
     try {
       SimpleState output =
-          createNewGraph().invoke(SimpleState.input(query, memoryId)).orElseThrow();
+          graphDefinition(false).compile().invoke(SimpleState.input(query, memoryId)).orElseThrow();
       log.info(
           "Graph finished with status {} after {} tool calls",
           output.status(),
@@ -46,20 +46,39 @@ public class GraphExecutorService {
     }
   }
 
-  private CompiledGraph<SimpleState> createNewGraph() throws GraphStateException {
-    return new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
-        .addNode("router_agent", node_async(new LlmAgentNode(chatAgent)))
-        .addNode("tools_node", node_async(new ToolsNode(toolExecutor)))
-        .addEdge(START, "router_agent")
-        .addConditionalEdges(
-            "router_agent",
-            (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
-            Map.of("EXECUTE", "tools_node", "COMPLETE", END, "FAILED", END))
-        .addConditionalEdges(
-            "tools_node",
-            (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
-            Map.of(
-                "ROUTE", "router_agent", "EXECUTE", "tools_node", "COMPLETE", END, "FAILED", END))
-        .compile();
+  StateGraph<SimpleState> graphDefinition(boolean requireApproval) throws GraphStateException {
+    String executionNode = requireApproval ? "approval" : "tools_node";
+    var graph =
+        new StateGraph<>(SimpleState.SCHEMA, SimpleState::new)
+            .addNode("router_agent", node_async(new LlmAgentNode(chatAgent)))
+            .addNode("tools_node", node_async(new ToolsNode(toolExecutor)))
+            .addEdge(START, "router_agent")
+            .addConditionalEdges(
+                "router_agent",
+                (state, ctx) ->
+                    CompletableFuture.completedFuture(new Command(state.status().name())),
+                Map.of("EXECUTE", executionNode, "COMPLETE", END, "FAILED", END))
+            .addConditionalEdges(
+                "tools_node",
+                (state, ctx) ->
+                    CompletableFuture.completedFuture(new Command(state.status().name())),
+                Map.of(
+                    "ROUTE",
+                    "router_agent",
+                    "EXECUTE",
+                    executionNode,
+                    "COMPLETE",
+                    END,
+                    "FAILED",
+                    END));
+    if (requireApproval) {
+      graph
+          .addNode("approval", node_async(new ApprovalNode()))
+          .addConditionalEdges(
+              "approval",
+              (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
+              Map.of("EXECUTE", "tools_node", "REJECTED", END));
+    }
+    return graph;
   }
 }
