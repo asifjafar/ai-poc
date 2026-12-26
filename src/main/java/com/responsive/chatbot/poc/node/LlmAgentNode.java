@@ -1,6 +1,5 @@
 package com.responsive.chatbot.poc.node;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.SimpleState;
@@ -31,7 +30,7 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   @Override
   public Map<String, Object> apply(SimpleState state) {
     try {
-      String input = planningInput(state);
+      String input = MAPPER.writeValueAsString(planningContext(state));
       return decide(state, input, true);
     } catch (Exception e) {
       log.warn("Could not obtain a valid planner decision", e);
@@ -82,7 +81,7 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
     return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
   }
 
-  private String planningInput(SimpleState state) throws JsonProcessingException {
+  static Map<String, Object> planningContext(SimpleState state) {
     List<Map<String, Object>> observations = new ArrayList<>();
     for (var step : state.toolHistory()) {
       String output = step.result().output();
@@ -99,20 +98,19 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
               "outputPreview",
               output.substring(0, Math.min(output.length(), 1000))));
     }
-    return MAPPER.writeValueAsString(
-        Map.of(
-            "question",
-            state.query(),
-            "conversation",
-            state.conversationHistory(),
-            "remainingCalls",
-            SimpleState.MAX_TOOL_CALLS - observations.size(),
-            "history",
-            observations,
-            "nextDecision",
-            observations.isEmpty()
-                ? "Choose the first tool."
-                : "Which part of the question still needs data? If all parts are answered, return finish with the relevant step numbers."));
+    return Map.of(
+        "question",
+        state.query(),
+        "conversation",
+        state.conversationHistory(),
+        "remainingCalls",
+        SimpleState.MAX_TOOL_CALLS - observations.size(),
+        "history",
+        observations,
+        "nextDecision",
+        observations.isEmpty()
+            ? "Choose the first tool."
+            : "Which part of the question still needs data? If all parts are answered, return finish with the relevant step numbers.");
   }
 
   private Map<String, Object> finish(SimpleState state, JsonNode selected) {

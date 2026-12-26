@@ -28,18 +28,32 @@ If the name is missing from the map, the first tool returns `User not found.` an
 
 ## How the graph works
 
-[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) defines two nodes and conditional edges controlled by explicit workflow states. A new graph is compiled and invoked for each request.
+[GraphExecutorService](src/main/java/com/responsive/chatbot/poc/service/GraphExecutorService.java) composes the supervisor, three domain-specific LangGraph4j subgraphs, the optional human approval node, and the shared execution node. The supervisor proposes a tool or selects final results. The specialist reviews the proposed call using a scoped Spring AI prompt and the same conversation and execution history. Java validates that the specialist can only request its registered domain tools.
 
 ```mermaid
 flowchart TD
-    Start([START]) --> Router["router_agent · select a tool"]
-    Router -->|EXECUTE| Tools["tools_node · execute Java method"]
-    Router -->|FAILED| Finish([END])
-    Tools -->|ROUTE · observation| Router
-    Tools -->|EXECUTE · unknown-tool fallback| Tools
-    Router -->|COMPLETE · selected results| Finish
-    Tools -->|FAILED| Finish
+    Start([START]) --> Supervisor["Supervisor · router_agent"]
+    Supervisor -->|Order tools| Orders[Orders specialist subgraph]
+    Supervisor -->|Document tools| Research[Research specialist subgraph]
+    Supervisor -->|Chat or quotes| General[General specialist subgraph]
+    Orders --> Gate{Human-reviewed workflow?}
+    Research --> Gate
+    General --> Gate
+    Gate -->|Yes| Approval[Pause for approval]
+    Gate -->|No| Tools[Shared tool execution]
+    Approval -->|Approved| Tools
+    Approval -->|Rejected| Finish([END])
+    Tools --> Supervisor
+    Supervisor -->|Finish or failure| Finish
 ```
+
+| Specialist | Permitted tools |
+| --- | --- |
+| Orders | `user_tool`, `order_tool` |
+| Research | `leave_policy_tool`, `legal_definition_tool` |
+| General | `general_chat_tool`, `quote_tool` |
+
+[SpecialistAgentNode](src/main/java/com/responsive/chatbot/poc/node/SpecialistAgentNode.java) confirms or refines the supervisor's proposal. Each specialist subgraph emits a validated pending request, and all actual calls pass through the parent's execution node. Compound questions can move between domains as results become available. The four-tool-call budget and single-use approval checkpoints apply across specialists. Local Mistral or Azure OpenAI supplies both the supervisor and specialist planning calls. Each specialist action adds a model call and can retry once if the action is invalid.
 
 ### Structured graph state
 
@@ -58,7 +72,7 @@ flowchart TD
 A `ToolCall` contains the tool name and immutable string arguments. A [ToolResult](src/main/java/com/responsive/chatbot/poc/model/ToolResult.java) contains a typed outcome (`SUCCESS`, `NOT_FOUND`, `UNKNOWN_TOOL`, or `FAILED`), output text and an optional resolved user ID. The graph uses these outcome fields and status values to select edges.
 
 1. **Initialize.** [AgentController](src/main/java/com/responsive/chatbot/poc/controller/AgentController.java) supplies the original question and memory ID. The graph starts in `ROUTE` with empty tool history.
-2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the original question, remaining tool budget and numbered execution history to Mistral. Each observation includes the tool, arguments, outcome and the first 1,000 characters of its output. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts the JSON once into a typed request, dropping any model-supplied memory ID.
+2. **Select a tool.** [LlmAgentNode](src/main/java/com/responsive/chatbot/poc/node/LlmAgentNode.java) sends the original question, remaining tool budget and numbered execution history to Mistral. Each observation includes the tool, arguments, outcome and the first 1,000 characters of its output. [ToolNameGuardRail](src/main/java/com/responsive/chatbot/poc/tools/ToolNameGuardRail.java) requests retries for malformed JSON, invalid tool names or a missing arguments object. The router converts JSON into a typed proposal. The specialist subgraph validates domain ownership and the final arguments, dropping any model-supplied memory ID.
 3. **Execute a tool.** [ToolsNode](src/main/java/com/responsive/chatbot/poc/node/ToolsNode.java) passes the typed request and the graph's session ID to [SimpleToolExecutor](src/main/java/com/responsive/chatbot/poc/tools/SimpleToolExecutor.java). The executor uses the tool's annotated Java method and returns an explicit result. The node appends the invocation to history and clears the pending request.
 4. **Continue or finish.** Every successful or missing lookup returns control to the planner. It can request another tool with arguments derived from the question and observed results, or return `{"tool_call":"finish","arguments":{"steps":[2]}}` to select a completed step. For a compound request, `{"tool_call":"finish","arguments":{"steps":[2,4]}}` returns both full outputs in the selected order, separated by a blank line. Generated answer text is never substituted for the stored outputs.
 
