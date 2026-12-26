@@ -35,6 +35,7 @@ public class GraphExecutorService {
   private final MyAgent chatAgent;
   private final SpecialistAgent specialistAgent;
   private final SimpleToolExecutor toolExecutor;
+  private final ParallelAgentService parallelAgents;
   private final ConversationMemory memory;
   private final PocMetrics metrics;
 
@@ -43,11 +44,13 @@ public class GraphExecutorService {
       MyAgent chatAgent,
       SpecialistAgent specialistAgent,
       SimpleToolExecutor toolExecutor,
+      ParallelAgentService parallelAgents,
       ConversationMemory memory,
       PocMetrics metrics) {
     this.chatAgent = chatAgent;
     this.specialistAgent = specialistAgent;
     this.toolExecutor = toolExecutor;
+    this.parallelAgents = parallelAgents;
     this.memory = memory;
     this.metrics = metrics;
   }
@@ -165,7 +168,10 @@ public class GraphExecutorService {
                         metrics.measure(
                             "app.ai.agent.execution",
                             "supervisor",
-                            () -> new LlmAgentNode(chatAgent).apply(state),
+                            () ->
+                                new LlmAgentNode(
+                                        chatAgent, requireApproval ? 1 : SimpleState.MAX_TOOL_CALLS)
+                                    .apply(state),
                             updates -> updates.get(SimpleState.STATUS).toString())))
             .addNode("tools_node", node_async(new ToolsNode(toolExecutor)))
             .addEdge(START, "router_agent");
@@ -195,6 +201,36 @@ public class GraphExecutorService {
               (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
               Map.of("EXECUTE", executionNode, "FAILED", END));
       routes.put(domain.nodeName(), domain.nodeName());
+    }
+    if (!requireApproval) {
+      routes.put("PARALLEL", "parallel_plan");
+      graph
+          .addNode(
+              "parallel_plan",
+              node_async(
+                  state ->
+                      metrics.measure(
+                          "app.ai.agent.parallel.execution",
+                          "review",
+                          () -> parallelAgents.review(state),
+                          updates -> updates.get(SimpleState.STATUS).toString())))
+          .addNode(
+              "parallel_tools",
+              node_async(
+                  state ->
+                      metrics.measure(
+                          "app.ai.agent.parallel.execution",
+                          "execute",
+                          () -> parallelAgents.execute(state),
+                          updates -> updates.get(SimpleState.STATUS).toString())))
+          .addConditionalEdges(
+              "parallel_plan",
+              (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
+              Map.of("PARALLEL", "parallel_tools", "FAILED", END))
+          .addConditionalEdges(
+              "parallel_tools",
+              (state, ctx) -> CompletableFuture.completedFuture(new Command(state.status().name())),
+              Map.of("ROUTE", "router_agent", "FAILED", END));
     }
     graph
         .addConditionalEdges(

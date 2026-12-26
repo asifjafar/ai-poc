@@ -3,12 +3,34 @@ package com.responsive.chatbot.poc.tools;
 import static com.responsive.chatbot.poc.constants.AppConstant.ALLOWED_TOOLS;
 
 import com.responsive.chatbot.poc.model.PlannerAction;
+import com.responsive.chatbot.poc.model.PlannerDecision;
+import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolCall;
 import java.util.Map;
 import java.util.Optional;
 
 /** Validates structured planner actions against application-owned tool rules. */
 public class ToolNameGuardRail {
+
+  /** Validates a supervisor decision before the graph checks dependencies and remaining budget. */
+  public Optional<String> validateDecision(PlannerDecision decision) {
+    if (decision == null
+        || decision.actions() == null
+        || decision.actions().isEmpty()
+        || decision.actions().size() > SimpleState.MAX_TOOL_CALLS) {
+      return Optional.of("Return between one and four actions in the actions array.");
+    }
+    for (PlannerAction action : decision.actions()) {
+      var invalid = validate(action);
+      if (invalid.isPresent()) {
+        return invalid;
+      }
+      if ("finish".equals(action.toolCall()) && decision.actions().size() != 1) {
+        return Optional.of("Finish must be the only action in the decision.");
+      }
+    }
+    return Optional.empty();
+  }
 
   /**
    * Returns corrective feedback for missing arguments, unsupported tools or invalid finish actions.

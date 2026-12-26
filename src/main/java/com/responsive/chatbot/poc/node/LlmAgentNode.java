@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.responsive.chatbot.poc.model.SimpleState;
 import com.responsive.chatbot.poc.model.ToolResult;
 import com.responsive.chatbot.poc.service.MyAgent;
+import com.responsive.chatbot.poc.tools.ParallelToolPlan;
 import com.responsive.chatbot.poc.tools.ToolNameGuardRail;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -18,17 +20,23 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
   private static final Logger log = LoggerFactory.getLogger(LlmAgentNode.class);
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final MyAgent chatAgent;
+  private final int maxBatchSize;
 
   /** Creates the planning node using the configured model agent. */
-  public LlmAgentNode(MyAgent chatAgent) {
+  public LlmAgentNode(MyAgent chatAgent, int maxBatchSize) {
     this.chatAgent = chatAgent;
+    this.maxBatchSize = maxBatchSize;
   }
 
   /** Plans the next tool invocation or selects completed result steps from graph state. */
   @Override
   public Map<String, Object> apply(SimpleState state) {
     try {
-      String input = MAPPER.writeValueAsString(planningContext(state));
+      Map<String, Object> context = new HashMap<>(planningContext(state));
+      context.put(
+          "maxBatchSize",
+          Math.min(maxBatchSize, SimpleState.MAX_TOOL_CALLS - state.toolHistory().size()));
+      String input = MAPPER.writeValueAsString(context);
       return decide(state, input, true);
     } catch (Exception e) {
       log.warn("Could not obtain a valid planner decision", e);
@@ -40,29 +48,34 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
       throws Exception {
     var response = chatAgent.chat(input);
     ToolNameGuardRail guard = new ToolNameGuardRail();
-    if (guard.validate(response).isPresent()) {
-      return failure("Invalid planner action.");
+    if (guard.validateDecision(response).isPresent()) {
+      return failure("Invalid planner decision.");
     }
-    if ("finish".equals(response.toolCall())) {
-      return finish(state, response.arguments().steps());
+    var actions = response.actions();
+    if ("finish".equals(actions.getFirst().toolCall())) {
+      return finish(state, actions.getFirst().arguments().steps());
     }
     if (state.toolHistory().size() >= SimpleState.MAX_TOOL_CALLS) {
       return failure("Tool execution limit reached.");
     }
-    var call = guard.toToolCall(response);
-    if (state.toolHistory().stream().anyMatch(step -> step.call().equals(call))) {
+    var calls = actions.stream().map(guard::toToolCall).toList();
+    var invalid = ParallelToolPlan.validate(state, calls, maxBatchSize);
+    if (invalid.isPresent()) {
       if (allowCorrection) {
         return decide(
-            state,
-            input
-                + "\nYour previous action repeated a completed call. "
-                + "Select the step(s) that answer the question using the finish action and its steps array, "
-                + "or call a different tool only for information still missing.",
-            false);
+            state, input + "\nCorrect your previous decision. " + invalid.orElseThrow(), false);
       }
-      return failure("The planner requested a repeated tool call.");
+      return failure("The planner requested an invalid or repeated tool plan.");
     }
-    return Map.of(SimpleState.PENDING_TOOL, call, SimpleState.STATUS, SimpleState.Status.EXECUTE);
+    if (calls.size() == 1) {
+      return Map.of(
+          SimpleState.PENDING_TOOL,
+          calls.getFirst(),
+          SimpleState.STATUS,
+          SimpleState.Status.EXECUTE);
+    }
+    return Map.of(
+        SimpleState.PENDING_BATCH, calls, SimpleState.STATUS, SimpleState.Status.PARALLEL);
   }
 
   static Map<String, Object> planningContext(SimpleState state) {
@@ -93,8 +106,8 @@ public class LlmAgentNode implements NodeAction<SimpleState> {
         observations,
         "nextDecision",
         observations.isEmpty()
-            ? "Choose the first tool."
-            : "Which part of the question still needs data? If all parts are answered, return finish with the relevant step numbers.");
+            ? "Choose the first independent tool action(s)."
+            : "Which parts of the question still need data? Plan independent calls with known arguments. If all parts are answered, return finish with the relevant step numbers.");
   }
 
   private Map<String, Object> finish(SimpleState state, List<Integer> selected) {
