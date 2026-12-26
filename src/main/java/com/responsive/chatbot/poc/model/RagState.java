@@ -1,6 +1,5 @@
 package com.responsive.chatbot.poc.model;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.bsc.langgraph4j.state.AgentState;
@@ -12,6 +11,9 @@ public class RagState extends AgentState {
   public static final String QUESTION = "question";
   public static final String COLLECTION = "collection";
   public static final String SEARCH_QUERY = "searchQuery";
+  public static final String STRATEGY = "strategy";
+  public static final String SUBQUERIES = "subqueries";
+  public static final String ATTEMPTS = "attempts";
   public static final String ATTEMPTED_QUERIES = "attemptedQueries";
   public static final String CANDIDATES = "candidates";
   public static final String EVIDENCE = "evidence";
@@ -19,23 +21,33 @@ public class RagState extends AgentState {
   public static final String DECISION = "decision";
   public static final String RESULT = "result";
 
+  public enum Strategy {
+    DENSE,
+    HYBRID,
+    MULTI_QUERY
+  }
+
   public enum Decision {
     GENERATE,
+    ESCALATE,
     REWRITE,
     STOP
   }
 
   public static final Map<String, Channel<?>> SCHEMA =
-      Map.of(
-          QUESTION, Channels.base((prev, next) -> next),
-          COLLECTION, Channels.base((prev, next) -> next),
-          SEARCH_QUERY, Channels.base((prev, next) -> next),
-          ATTEMPTED_QUERIES, Channels.appender(ArrayList::new),
-          CANDIDATES, Channels.base((prev, next) -> next),
-          EVIDENCE, Channels.base((prev, next) -> next),
-          GAP, Channels.base((prev, next) -> next),
-          DECISION, Channels.base((prev, next) -> next),
-          RESULT, Channels.base((prev, next) -> next));
+      Map.ofEntries(
+          Map.entry(QUESTION, Channels.base((prev, next) -> next)),
+          Map.entry(COLLECTION, Channels.base((prev, next) -> next)),
+          Map.entry(SEARCH_QUERY, Channels.base((prev, next) -> next)),
+          Map.entry(STRATEGY, Channels.base((prev, next) -> next)),
+          Map.entry(SUBQUERIES, Channels.base((prev, next) -> next)),
+          Map.entry(ATTEMPTS, Channels.base((prev, next) -> next)),
+          Map.entry(ATTEMPTED_QUERIES, Channels.base((prev, next) -> next)),
+          Map.entry(CANDIDATES, Channels.base((prev, next) -> next)),
+          Map.entry(EVIDENCE, Channels.base((prev, next) -> next)),
+          Map.entry(GAP, Channels.base((prev, next) -> next)),
+          Map.entry(DECISION, Channels.base((prev, next) -> next)),
+          Map.entry(RESULT, Channels.base((prev, next) -> next)));
 
   /** Creates the nested graph state from its channel values. */
   public RagState(Map<String, Object> values) {
@@ -55,6 +67,21 @@ public class RagState extends AgentState {
   /** Returns the query to use for the next retrieval. */
   public String searchQuery() {
     return this.<String>value(SEARCH_QUERY).orElseThrow();
+  }
+
+  /** Returns the strategy selected for the current retrieval round. */
+  public Strategy strategy() {
+    return this.<Strategy>value(STRATEGY).orElseThrow();
+  }
+
+  /** Returns the focused queries selected for multi-query retrieval. */
+  public List<String> subqueries() {
+    return this.<List<String>>value(SUBQUERIES).orElse(List.of());
+  }
+
+  /** Returns the number of completed retrieval rounds, independent of query count. */
+  public int attempts() {
+    return this.<Integer>value(ATTEMPTS).orElse(0);
   }
 
   /** Returns the previously executed retrieval queries. */
